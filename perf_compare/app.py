@@ -193,14 +193,14 @@ with tab_s:
                                                                              max_value=float(groups_rank.score.max()
                                                                                              or 1))})
         st.markdown("**KPI più rappresentativi in generale**")
-        st.dataframe(glob, hide_index=True, width="stretch",
+        st.dataframe(an.with_kpi_names(glob, cmp), hide_index=True, width="stretch",
                      column_config={"score": st.column_config.ProgressColumn(
                          "punteggio", format="%.3f", min_value=0, max_value=float(glob.score.max() or 1))})
     with c2:
         st.markdown("**KPI consigliati per cluster** (senza i ridondanti, |r| ≥ 0.95)")
         if len(rec):
-            st.dataframe(rec[["group", "rank", "kpi_label", "n", "median_rel", "n_up", "n_down", "p_sign",
-                              "score", "verdict"]], hide_index=True, width="stretch",
+            st.dataframe(an.with_kpi_names(rec[["group", "rank", "kpi", "n", "median_rel", "n_up", "n_down",
+                                                "p_sign", "score", "verdict"]], cmp), hide_index=True, width="stretch",
                          column_config={"median_rel": st.column_config.NumberColumn("mediana Δ%", format="percent"),
                                         "p_sign": st.column_config.NumberColumn("p segno", format="%.2f")})
         st.markdown("**Manovre con le differenze maggiori**")
@@ -209,7 +209,7 @@ with tab_s:
                                     "rispetto_al_cluster": st.column_config.NumberColumn("× cluster",
                                                                                          format="%.1f")})
     st.markdown("**Coppie manovra × KPI più diverse**")
-    st.dataframe(an.top_pairs(cmp, 15), hide_index=True, width="stretch",
+    st.dataframe(an.with_kpi_names(an.top_pairs(cmp, 15), cmp), hide_index=True, width="stretch",
                  column_config={"rel": st.column_config.NumberColumn("Δ%", format="percent"),
                                 "va": A, "vb": B})
 
@@ -256,7 +256,7 @@ with tab_c:
     hidden = len(gs) - len(inf)
     if hidden:
         st.caption(f"{hidden} KPI costanti/vuoti in questo cluster non sono proposti: "
-                   + ", ".join(gs[~gs.informative].kpi))
+                   + ", ".join(cmp.kpis[k].label for k in gs[~gs.informative].kpi))
 
 # --------------------------------------------------------------------------------------------
 with tab_m:
@@ -290,4 +290,4 @@ with tab_d:
     st.markdown("**Classificazione delle manovre**")
     st.dataframe(cmp.tests.reset_index(), hide_index=True, width="stretch")
     st.markdown("**Dati appaiati (una riga per manovra × KPI)**")
-    st.dataframe(cmp.paired.rename(columns={"va": A, "vb": B}), hide_index=True, width="stretch")
+    st.dataframe(an.with_kpi_names(cmp.paired.rename(columns={"va": A, "vb": B}), cmp), hide_index=True, width="stretch")

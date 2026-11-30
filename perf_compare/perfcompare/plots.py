@@ -128,15 +128,17 @@ def delta_heatmap(cmp: Comparison, level: str = "cluster", kpis: list[str] | Non
             txt[i, j] = f"{r.median_rel:+.0%}"
     lim = max(5.0, float(np.nanpercentile(np.abs(z), 95)) if np.isfinite(z).any() else 5.0)
     fig = go.Figure(go.Heatmap(
-        z=z, x=cols, y=[_short(g) for g in groups], text=txt, texttemplate="%{text}",
+        z=z, x=[_trim(cmp.kpis[k].label, 28) for k in cols], y=[_short(g) for g in groups], text=txt, texttemplate="%{text}",
         colorscale="RdBu_r", zmid=0, zmin=-lim, zmax=lim, xgap=2, ygap=2,
         colorbar=dict(title="mediana<br>Δ% B vs A", ticksuffix="%"),
         hovertemplate="%{y}<br>KPI %{x}<br>mediana Δ%: %{z:.1f}%<extra></extra>"))
     fig.update_layout(plot_bgcolor="rgba(128,128,128,0.12)")
-    fig.update_xaxes(side="top", tickangle=0)
+    named = any(cmp.kpis[k].name != k for k in cols)
+    # con i nomi lunghi le etichette ruotate vanno sotto, altrimenti coprono il titolo
+    fig.update_xaxes(side="bottom" if named else "top", tickangle=-45 if named else 0, automargin=True)
     fig.update_yaxes(autorange="reversed")
     return _layout(fig, f"Mediana Δ% per cluster e KPI ({cmp.b.name} rispetto a {cmp.a.name}; "
-                        "vuoto = KPI costante/assente)", 120 + 42 * len(groups))
+                        "vuoto = KPI costante/assente)", (260 if named else 120) + 42 * len(groups))
 
 
 def maneuver_delta(cmp: Comparison, test: str, kpis: list[str] | None = None) -> go.Figure:

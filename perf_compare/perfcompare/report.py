@@ -26,15 +26,19 @@ def results_tables(cmp: an.Comparison, level: str = "cluster") -> dict[str, pd.D
     stats = an.kpi_stats(cmp, level)
     a, b = cmp.labels
     ren = {"median_A": f"mediana {a}", "median_B": f"mediana {b}"}
+
+    def names(df):
+        return an.with_kpi_names(df, cmp, keep_code=True)
+
     return {
         "Suggerimenti": pd.DataFrame({"Suggerimento": [s.replace("**", "") for s in an.text_summary(cmp, level)]}),
         "Cluster": an.rank_groups(cmp, stats, level),
-        "KPI consigliati": an.recommend_kpis(cmp, stats, level).rename(columns=ren),
-        "KPI globale": an.rank_kpis_global(stats),
+        "KPI consigliati": names(an.recommend_kpis(cmp, stats, level).rename(columns=ren)),
+        "KPI globale": names(an.rank_kpis_global(stats)),
         "Manovre": an.rank_maneuvers(cmp),
-        "Coppie manovra-KPI": an.top_pairs(cmp, 30),
-        "Statistiche KPI": stats.rename(columns=ren),
-        "Dati appaiati": cmp.paired.rename(columns={"va": a, "vb": b}),
+        "Coppie manovra-KPI": names(an.top_pairs(cmp, 30)),
+        "Statistiche KPI": names(stats.rename(columns=ren)),
+        "Dati appaiati": names(cmp.paired.rename(columns={"va": a, "vb": b})),
         "Classificazione": cmp.tests.reset_index(),
         "Log": pd.DataFrame({"Log": cmp.log}),
     }
@@ -102,11 +106,11 @@ def build_html(cmp: an.Comparison, level: str = "cluster") -> str:
              "<h3>Cluster (dal più rappresentativo)</h3>",
              _table(_pct(groups, ["mediana_abs_rel"]).drop(columns=[], errors="ignore")),
              "<h3>KPI consigliati per cluster</h3>",
-             _table(_pct(rec[["group", "rank", "kpi_label", "n", "median_rel", "n_up", "n_down", "consistency",
-                              "p_sign", "score", "verdict"]] if len(rec) else rec, ["median_rel"]), 60),
-             "<h3>KPI più rappresentativi in generale</h3>", _table(glob, 15),
+             _table(_pct(an.with_kpi_names(rec[["group", "rank", "kpi", "n", "median_rel", "n_up", "n_down", "consistency",
+                              "p_sign", "score", "verdict"]], cmp) if len(rec) else rec, ["median_rel"]), 60),
+             "<h3>KPI più rappresentativi in generale</h3>", _table(an.with_kpi_names(glob, cmp), 15),
              "<h3>Manovre con le differenze maggiori</h3>", _table(_pct(man, ["mediana_abs_rel"]), 15),
-             "<h3>Coppie manovra × KPI più diverse</h3>", _table(_pct(pairs, ["rel"]), 15),
+             "<h3>Coppie manovra × KPI più diverse</h3>", _table(_pct(an.with_kpi_names(pairs, cmp), ["rel"]), 15),
              "<h2 id='heat'>Mappa Δ% cluster × KPI</h2>",
              _fig(plots.delta_heatmap(cmp, level, stats=stats), first=True)]
 

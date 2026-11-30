@@ -254,7 +254,7 @@ def rank_maneuvers(cmp: Comparison) -> pd.DataFrame:
         rows.append(dict(TestName=test, cluster=g.cluster.iloc[0], subcluster=g.subcluster.iloc[0],
                          kpi_valutati=len(g), mediana_abs_rel=float(a.median()),
                          kpi_differenza_marcata=int((a >= STRONG_REL).sum()),
-                         kpi_principali=", ".join(f"{cmp.kpis[k].code} ({r:+.0%})"
+                         kpi_principali=", ".join(f"{cmp.kpis[k].label} ({r:+.0%})"
                                                   for k, r in zip(top.kpi, top.rel))))
     df = pd.DataFrame(rows)
     if df.empty:
@@ -272,6 +272,16 @@ def top_pairs(cmp: Comparison, top: int = 15) -> pd.DataFrame:
     p = p.nlargest(top, "abs_rel")
     p["kpi_label"] = p.kpi.map(lambda k: cmp.kpis[k].label)
     return p[["TestName", "cluster", "kpi", "kpi_label", "va", "vb", "delta", "rel"]].reset_index(drop=True)
+
+
+def with_kpi_names(df: pd.DataFrame, cmp: Comparison, keep_code: bool = False) -> pd.DataFrame:
+    """Per le tabelle da mostrare: colonna 'KPI' con il nome dal mapping (o il codice se manca)
+    al posto delle colonne kpi / kpi_label. keep_code=True tiene anche il codice come 'Colonna'."""
+    if "kpi" not in df:
+        return df
+    df = df.drop(columns=["kpi_label"], errors="ignore").copy()
+    df.insert(df.columns.get_loc("kpi"), "KPI", df.kpi.map(lambda k: cmp.kpis[k].label))
+    return df.rename(columns={"kpi": "Colonna"}) if keep_code else df.drop(columns="kpi")
 
 
 def text_summary(cmp: Comparison, level: str = "cluster") -> list[str]:
@@ -323,7 +333,7 @@ def text_summary(cmp: Comparison, level: str = "cluster") -> list[str]:
         lines.append("KPI più rappresentativi in generale: "
                      + ", ".join(f"{r.kpi_label}" for r in glob.head(5).itertuples()) + ".")
     non_inf = stats.groupby("kpi").informative.any()
-    dead = [cmp.kpis[k].code for k, v in non_inf.items() if not v]
+    dead = [cmp.kpis[k].label for k, v in non_inf.items() if not v]
     if dead:
         lines.append("KPI sempre costanti/vuoti (si possono ignorare): " + ", ".join(dead) + ".")
     if len(man):
