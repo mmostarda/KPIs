@@ -1,0 +1,6 @@
+# perf_compare: testato con Python 3.11-3.13, pandas 3.0, openpyxl 3.1, plotly 6/7, streamlit 1.67
+pandas>=2.2
+openpyxl>=3.1
+numpy>=1.26
+plotly>=5.20
+streamlit>=1.50
