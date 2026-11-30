@@ -83,3 +83,20 @@ def test_sample_files():
 def test_sign_test():
     assert an.sign_test_p(5, 0) == pytest.approx(0.0625)
     assert an.sign_test_p(0, 0) == 1.0
+
+
+def test_heatmap_colors_follow_better_direction():
+    from perfcompare.loader import KpiInfo
+    from perfcompare.plots import delta_heatmap
+    a = read_perftable(DATA / "Res_PerfTable_NN.xlsx")
+    b = read_perftable(DATA / "Res_PerfTable_SS.xlsx")
+    mapping = {"D": KpiInfo("D", "d", better="basso"), "G": KpiInfo("G", "g", better="alto")}
+    cmp = an.build_comparison(a, b, mapping)
+    stats = an.kpi_stats(cmp)
+    hm = delta_heatmap(cmp, stats=stats).data[0]
+    cols = [k for k in cmp.kpis if k in set(stats.kpi)]
+    groups = list(hm.y)
+    lat = groups.index("Laterale")
+    for k, sign in (("D", 1), ("G", -1), ("E", 1)):         # alto: colore col segno girato
+        med = stats[(stats.group == "Laterale (MeshRxx)") & (stats.kpi == k)].median_rel.iloc[0]
+        assert hm.z[lat][cols.index(k)] == pytest.approx(med * 100 * sign)

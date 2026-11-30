@@ -183,7 +183,9 @@ with tab_s:
         st.markdown(f"- {line}")
     st.plotly_chart(plots.delta_heatmap(cmp, level, stats=stats), width="stretch", config=PLOT_CFG)
     st.caption("Mediana di Δ% robusto = (B − A) / max(media |A|,|B| ; 5% del P95 del KPI). "
-               "Rosso: B più alto di A, blu: B più basso. Celle vuote: KPI costante o assente nel cluster.")
+               "Blu = B migliore di A per i KPI con 'Migliore' nel mapping (↓ più basso è meglio, ↑ più alto è "
+               "meglio); per gli altri rosso = B più alto, blu = B più basso. Il numero è sempre il Δ% col suo segno. "
+               "Celle vuote: KPI costante o assente nel cluster.")
     c1, c2 = st.columns(2)
     with c1:
         st.markdown("**Cluster, dal più rappresentativo**")

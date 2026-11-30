@@ -15,6 +15,18 @@ from .clusters import sort_key
 # due colori ben distinguibili anche per daltonici (blu / arancio)
 COLORS = ("#2F6DB5", "#E07B26")
 GRID = "rgba(128,128,128,0.25)"
+# colori "semantici" del Δ (gli stessi estremi della scala RdBu della heatmap)
+WORSE, BETTER = "#B2182B", "#2166AC"
+
+
+def direction_sign(info) -> int:
+    """+1 se un aumento è peggiorativo o la direzione non è definita (rosso = +, blu = −),
+    −1 se un aumento è migliorativo (Migliore = alto): così il blu indica sempre un miglioramento."""
+    return -1 if info.better == "alto" else 1
+
+
+def _arrow(info) -> str:
+    return {"basso": " ↓", "alto": " ↑"}.get(info.better, "")
 
 
 def _layout(fig: go.Figure, title: str, height: int) -> go.Figure:
@@ -119,26 +131,38 @@ def delta_heatmap(cmp: Comparison, level: str = "cluster", kpis: list[str] | Non
         s = s[s.kpi.isin(kpis)]
     groups = sorted(s.group.unique(), key=sort_key)
     cols = [k for k in cmp.kpis if k in set(s.kpi)]
+    # z = valore per il colore (segno girato per i KPI "Migliore = alto": blu = migliora sempre)
+    # il testo e il tooltip mostrano invece il Δ% vero, col suo segno
     z = np.full((len(groups), len(cols)), np.nan)
     txt = np.full(z.shape, "", dtype=object)
+    hover = np.full(z.shape, "", dtype=object)
     for r in s.itertuples():
         i, j = groups.index(r.group), cols.index(r.kpi)
+        info = cmp.kpis[r.kpi]
         if r.informative:
-            z[i, j] = r.median_rel * 100
+            z[i, j] = r.median_rel * 100 * direction_sign(info)
             txt[i, j] = f"{r.median_rel:+.0%}"
+            meaning = {"basso": "più basso è meglio", "alto": "più alto è meglio"}.get(info.better,
+                                                                                       "direzione non definita")
+            verdict = f" → {r.verdict}" if getattr(r, "verdict", "") else ""
+            hover[i, j] = f"mediana Δ%: {r.median_rel:+.1%} ({meaning}){verdict}"
     lim = max(5.0, float(np.nanpercentile(np.abs(z), 95)) if np.isfinite(z).any() else 5.0)
+    any_dir = any(cmp.kpis[k].better for k in cols)
+    bar_title = ("rosso = peggiora<br>blu = migliora<br>(senza direzione:<br>rosso +, blu −)" if any_dir
+                 else "mediana<br>Δ% B vs A")
     fig = go.Figure(go.Heatmap(
-        z=z, x=[_trim(cmp.kpis[k].label, 28) for k in cols], y=[_short(g) for g in groups], text=txt, texttemplate="%{text}",
+        z=z, x=[_trim(cmp.kpis[k].label, 28) + _arrow(cmp.kpis[k]) for k in cols], y=[_short(g) for g in groups],
+        text=txt, texttemplate="%{text}", customdata=hover,
         colorscale="RdBu_r", zmid=0, zmin=-lim, zmax=lim, xgap=2, ygap=2,
-        colorbar=dict(title="mediana<br>Δ% B vs A", ticksuffix="%"),
-        hovertemplate="%{y}<br>KPI %{x}<br>mediana Δ%: %{z:.1f}%<extra></extra>"))
+        colorbar=dict(title=bar_title, ticksuffix="%" if not any_dir else "", showticklabels=not any_dir),
+        hovertemplate="%{y}<br>KPI %{x}<br>%{customdata}<extra></extra>"))
     fig.update_layout(plot_bgcolor="rgba(128,128,128,0.12)")
     named = any(cmp.kpis[k].name != k for k in cols)
     # con i nomi lunghi le etichette ruotate vanno sotto, altrimenti coprono il titolo
     fig.update_xaxes(side="bottom" if named else "top", tickangle=-45 if named else 0, automargin=True)
     fig.update_yaxes(autorange="reversed")
     return _layout(fig, f"Mediana Δ% per cluster e KPI ({cmp.b.name} rispetto a {cmp.a.name}; "
-                        "vuoto = KPI costante/assente)", (260 if named else 120) + 42 * len(groups))
+                        "vuoto = KPI costante/assente" + ("; ↓/↑ = più basso/alto è meglio" if any_dir else "") + ")", (260 if named else 120) + 42 * len(groups))
 
 
 def maneuver_delta(cmp: Comparison, test: str, kpis: list[str] | None = None) -> go.Figure:
@@ -150,8 +174,9 @@ def maneuver_delta(cmp: Comparison, test: str, kpis: list[str] | None = None) ->
     if p.empty:
         return _empty(f"Nessun KPI non nullo per {test}")
     p = p.sort_values("rel", key=np.abs)
-    p["label"] = p.kpi.map(lambda k: _trim(cmp.kpis[k].label, 45))
-    colors = [COLORS[1] if r > 0 else COLORS[0] for r in p.rel]
+    p["label"] = p.kpi.map(lambda k: _trim(cmp.kpis[k].label, 45) + _arrow(cmp.kpis[k]))
+    # blu = miglioramento (o diminuzione se la direzione non è definita), rosso = peggioramento / aumento
+    colors = [WORSE if r * direction_sign(cmp.kpis[k]) > 0 else BETTER for k, r in zip(p.kpi, p.rel)]
     a, b = cmp.labels
     fig = go.Figure(go.Bar(
         x=p.rel * 100, y=p.label, orientation="h", marker_color=colors,
