@@ -1,0 +1,83 @@
+# perf_compare: confronto di due PerfTable
+
+Strumento a sé stante: non usa né modifica l'app `python/kpimeta` né i file MATLAB del repository.
+
+Confronta due Excel `Res_PerfTable_*.xlsx` (stesso formato: colonna `TestName` + una colonna per KPI con codici A, B, C…):
+
+1. **Scarta le righe** il cui `TestName` è scritto in rosso. Di default, un test rosso in un file viene tolto anche dall'altro, così si confrontano le stesse manovre.
+2. **Raggruppa le manovre** in base al prefisso del nome:
+
+   | Il nome inizia con | Cluster | Sotto-cluster (dopo `_`) |
+   |---|---|---|
+   | `CRC` | Constant Radius Cornering | |
+   | `DLC` | Double Lane Change | |
+   | `MeshR0_` | Longitudinale | `Jp` Jump · `Sp` Split · `Un` Uniform |
+   | `MeshRxx_` (xx > 0) | Laterale | `Jp` Jump · `Sp` Split · `Un` Uniform |
+   | `ObsBp` | Obstacle Avoidance Brake | |
+   | `SWD` | Sine With Dwell | |
+   | `TCS` | Traction Control | |
+   | altro | Altro (non classificato) | |
+
+   Le regole sono in `perfcompare/clusters.py` e si possono estendere.
+3. **Box plot** del file A contro il file B, per ogni cluster e per ogni KPI. I punti sono le singole manovre e le linee grigie uniscono la stessa manovra nei due file.
+4. **Suggerimenti**: indica i cluster, i KPI, le manovre e le coppie manovra × KPI più rappresentativi per il confronto (vedi sotto).
+
+## Installazione
+
+```bat
+cd perf_compare
+py -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+## Uso
+
+**GUI** (si apre nel browser, solo su questo PC):
+
+```bat
+streamlit run app.py
+```
+oppure `python compare.py --gui`.
+
+- **Barra laterale.** Si scelgono i due file (percorso, "Sfoglia…" o trascinamento), il mapping, il raggruppamento (cluster o sotto-cluster) e le esportazioni (Excel con tutte le tabelle, report HTML).
+- **💡 Suggerimenti.** Contiene il riepilogo in parole, la mappa cluster × KPI della variazione mediana e le classifiche.
+- **📦 Per KPI.** Si sceglie un KPI e si vedono i box plot di tutti i cluster. I KPI sono ordinati dal più rappresentativo, ⭐ indica i consigliati e c'è un campo di ricerca. Sono preselezionati solo i cluster in cui quel KPI varia.
+- **🗂️ Per cluster.** Si sceglie un cluster e si vedono i box plot di più KPI: i consigliati, tutti quelli informativi o una selezione propria. Si possono anche togliere singole manovre.
+- **🎯 Singola manovra.** Mostra il Δ% di ogni KPI per la manovra scelta e il dettaglio di un KPI confrontato con le altre manovre dello stesso sotto-cluster.
+- **📋 Dati e log.** Contiene i test scartati, la classificazione e i dati appaiati.
+
+**Riga di comando** (crea un report HTML che funziona offline e un Excel in `output/`):
+
+```bat
+python compare.py                                  rem usa i file in perfcompare\defaults.py
+python compare.py A.xlsx B.xlsx -m mapping_KPI.xlsx --level subcluster
+```
+
+Se non si indicano file e quelli in `perfcompare/defaults.py` non esistono, si apre la finestra di scelta file.
+
+## Mapping dei KPI
+
+Il mapping è un Excel con le colonne `Colonna | KPI | Unità | Migliore`. Le ultime due sono facoltative.
+
+- Si crea il modello con `python compare.py --template mapping_KPI.xlsx`, oppure con "Scarica template mapping" nella GUI.
+- Se si salva il file come `perf_compare/mapping_KPI.xlsx`, viene caricato da solo.
+- Se `Migliore` vale `basso` o `alto`, i suggerimenti dicono anche se B è migliore o peggiore di A.
+- Senza mapping si usano i codici delle colonne.
+
+## Come vengono scelti i suggerimenti
+
+- **Δ% robusto = (B − A) / max(media di |A| e |B|; 5% del 95° percentile di |KPI|).** La soglia evita percentuali enormi su valori vicini a zero.
+- **Per ogni cluster × KPI** si calcolano la mediana del Δ%, la coerenza del segno (|aumenti − diminuzioni| / n) e il test dei segni.
+- **Punteggio = |mediana Δ%| × coerenza × √(min(n, 5)/5).** È alto quando la differenza è grande, va sempre nello stesso verso ed è misurata su più manovre.
+- **KPI non informativo:** costante (es. sempre 0) nel cluster. Non viene proposto.
+- **KPI ridondante:** correlato con |r| ≥ 0.95 a un KPI già consigliato nello stesso cluster. Viene saltato.
+- **Cluster:** prima quelli con almeno 3 manovre, poi per la media dei 5 punteggi KPI migliori. Se i sotto-cluster si comportano in modo diverso, il riepilogo consiglia di confrontarli separatamente.
+- **Manovre:** sono ordinate per mediana di |Δ%| sui KPI informativi. La colonna "× cluster" dice quante volte la manovra differisce più della mediana del suo cluster.
+
+## Test
+
+```bat
+pip install pytest
+python -m pytest
+```
