@@ -48,7 +48,8 @@ def _browse(key: str, title: str):
         from tkinter import filedialog
     except ImportError:
         return
-    if st.button("Sfoglia…", key=f"b_{key}"):
+    def pick():
+        # callback: gira prima che la casella di testo venga ricreata, quindi può cambiarne il valore
         root = tk.Tk()
         root.withdraw()
         root.attributes("-topmost", True)
@@ -56,7 +57,8 @@ def _browse(key: str, title: str):
         root.destroy()
         if p:
             st.session_state[key] = p
-            st.rerun()
+
+    st.button("Sfoglia…", key=f"b_{key}", on_click=pick)
 
 
 def file_input(key: str, title: str, default: str | None, optional: bool = False):
