@@ -262,3 +262,70 @@ def _empty(msg: str) -> go.Figure:
     fig.update_xaxes(visible=False)
     fig.update_yaxes(visible=False)
     return _layout(fig, "", 200)
+
+
+# --------------------------------------------------------------------------------------------
+# Time series da .mat
+# --------------------------------------------------------------------------------------------
+
+# colori per variabile quando in un subplot ci sono più segnali (A linea continua, B tratteggiata)
+VAR_COLORS = ("#2F6DB5", "#E07B26", "#2A9D8F", "#C1447E", "#7B61C9", "#8C6D1F", "#5B8C2A", "#D1495B")
+GL_THRESHOLD = 20000   # oltre questi punti si usa WebGL (molto più veloce)
+
+
+def timeseries(mats: dict[str, object], panels: list[dict], shared_x: bool = True,
+               panel_height: int = 230) -> go.Figure:
+    """N subplot di segnali nel tempo.
+
+    mats:   {"A": MatSignals | None, "B": MatSignals | None}
+    panels: [{"vars": [...], "show": "both" | "A" | "B"}, ...]  uno per subplot
+    Con un solo segnale nel subplot i colori sono quelli dei file (blu A, arancio B); con più segnali
+    ogni segnale ha il suo colore e il file B è tratteggiato.
+    """
+    panels = panels or [{"vars": [], "show": "both"}]
+    n = len(panels)
+    titles = []
+    for p in panels:
+        t = ", ".join(p["vars"]) or "(nessuna variabile)"
+        titles.append(_trim(t, 90))
+    fig = make_subplots(rows=n, cols=1, shared_xaxes=shared_x, subplot_titles=titles,
+                        vertical_spacing=min(0.08, 0.35 / n) if n > 1 else 0.05)
+    missing = []
+    for i, p in enumerate(panels):
+        keys = ["A", "B"] if p["show"] == "both" else [p["show"]]
+        keys = [k for k in keys if mats.get(k) is not None]
+        legend = "legend" if i == 0 else f"legend{i + 1}"
+        for vi, var in enumerate(p["vars"]):
+            for k in keys:
+                m = mats[k]
+                if var not in m.signals:
+                    missing.append(f"{var} ({m.name})")
+                    continue
+                y = m.signals[var]
+                if len(p["vars"]) == 1:
+                    color, dash = COLORS[0 if k == "A" else 1], "solid"
+                else:
+                    color, dash = VAR_COLORS[vi % len(VAR_COLORS)], ("solid" if k == "A" else "dash")
+                trace = go.Scattergl if len(y) > GL_THRESHOLD else go.Scatter
+                fig.add_trace(trace(x=m.time, y=y, mode="lines", name=f"{var} · {m.name}" if len(p["vars"]) > 1
+                                    else m.name, line=dict(color=color, dash=dash, width=1.5),
+                                    legend=legend,
+                                    hovertemplate=f"{var} · {m.name}<br>t=%{{x:.4g}}<br>%{{y:.5g}}<extra></extra>"),
+                              row=i + 1, col=1)
+        if len(p["vars"]) == 1:
+            fig.update_yaxes(title_text=_trim(p["vars"][0], 30), row=i + 1, col=1)
+    fig.update_xaxes(gridcolor=GRID)
+    fig.update_xaxes(title_text="time", row=n, col=1)
+    fig.update_yaxes(gridcolor=GRID, zerolinecolor=GRID)
+    # una legenda per subplot, accanto al suo grafico
+    for i in range(n):
+        dom = fig.layout[f"yaxis{i + 1 if i else ''}"].domain
+        fig.update_layout({("legend" if i == 0 else f"legend{i + 1}"): dict(
+            x=1.01, xanchor="left", y=dom[1], yanchor="top", font=dict(size=11), bgcolor="rgba(0,0,0,0)")})
+    for a in fig.layout.annotations:
+        a.font.size = 12
+    fig.update_layout(template="plotly_white", height=panel_height * n + 80, hovermode="x unified" if n == 1
+                      else "closest", margin=dict(l=70, r=20, t=50, b=40),
+                      title=dict(text="Time series" + (f" — mancano: {', '.join(missing[:6])}" if missing else ""),
+                                 x=0.01, font=dict(size=14)))
+    return fig

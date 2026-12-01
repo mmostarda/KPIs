@@ -4,3 +4,6 @@ openpyxl>=3.1
 numpy>=1.26
 plotly>=5.20
 streamlit>=1.50
+# lettura dei .mat (scheda Time series): scipy per v5/v7, h5py per v7.3
+scipy>=1.10
+h5py>=3.8

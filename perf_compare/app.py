@@ -18,6 +18,7 @@ sys.path.insert(0, str(HERE))
 from perfcompare import analysis as an  # noqa: E402
 from perfcompare import defaults, plots  # noqa: E402
 from perfcompare.clusters import sort_key  # noqa: E402
+from perfcompare.matfiles import MatError, read_mat  # noqa: E402
 from perfcompare.loader import read_mapping, read_perftable, short_name, write_mapping_template  # noqa: E402
 from perfcompare.report import build_html, to_excel_bytes  # noqa: E402
 
@@ -41,7 +42,16 @@ def load_mapping(data: bytes | None, label: str):
     return read_mapping(io.BytesIO(data), is_csv=label.lower().endswith(".csv"))
 
 
-def _browse(key: str, title: str):
+@st.cache_data(show_spinner="Lettura .mat…", max_entries=8)
+def load_mat(data: bytes, label: str, name: str):
+    return read_mat(data, name=name, source_label=label)
+
+
+EXCEL_DIALOG = [("Excel", "*.xlsx *.xlsm"), ("CSV", "*.csv")]
+MAT_DIALOG = [("MATLAB", "*.mat"), ("Tutti i file", "*.*")]
+
+
+def _browse(key: str, title: str, filetypes=EXCEL_DIALOG):
     """Pulsante 'Sfoglia…' con la finestra di Windows (solo se tkinter è disponibile)."""
     try:
         import tkinter as tk
@@ -53,7 +63,7 @@ def _browse(key: str, title: str):
         root = tk.Tk()
         root.withdraw()
         root.attributes("-topmost", True)
-        p = filedialog.askopenfilename(title=title, filetypes=[("Excel", "*.xlsx *.xlsm"), ("CSV", "*.csv")])
+        p = filedialog.askopenfilename(title=title, filetypes=filetypes)
         root.destroy()
         if p:
             st.session_state[key] = p
@@ -61,15 +71,16 @@ def _browse(key: str, title: str):
     st.button("Sfoglia…", key=f"b_{key}", on_click=pick)
 
 
-def file_input(key: str, title: str, default: str | None, optional: bool = False):
+def file_input(key: str, title: str, default: str | None, optional: bool = False, types: list[str] | None = None,
+               dialog=EXCEL_DIALOG):
     """Percorso (precompilato dal default) oppure upload. Restituisce (bytes, etichetta) o (None, '')."""
     if key not in st.session_state:
         p = defaults.resolve(default)
         st.session_state[key] = str(p) if p else ""
     st.text_input(title, key=key, placeholder="percorso del file" + (" (facoltativo)" if optional else ""))
-    _browse(key, title)
+    _browse(key, title, dialog)
     with st.expander("…oppure carica il file"):
-        up = st.file_uploader(title, type=["xlsx", "xlsm"] + (["csv"] if optional else []),
+        up = st.file_uploader(title, type=types or (["xlsx", "xlsm"] + (["csv"] if optional else [])),
                               key=f"u_{key}", label_visibility="collapsed")
     if up is not None:
         return up.getvalue(), up.name
@@ -225,8 +236,8 @@ def group_fmt(g: str) -> str:
     return f"{g}  ({int(r.n_tests)} manovre)"
 
 
-tab_s, tab_k, tab_c, tab_m, tab_d = st.tabs(
-    ["💡 Suggerimenti", "📦 Per KPI", "🗂️ Per cluster", "🎯 Singola manovra", "📋 Dati e log"])
+tab_s, tab_k, tab_c, tab_m, tab_t, tab_d = st.tabs(
+    ["💡 Suggerimenti", "📦 Per KPI", "🗂️ Per cluster", "🎯 Singola manovra", "📈 Time series", "📋 Dati e log"])
 
 # --------------------------------------------------------------------------------------------
 with tab_s:
@@ -347,6 +358,65 @@ with tab_m:
         st.plotly_chart(plots.maneuver_values(cmp, test, k_det), width="stretch", config=PLOT_CFG)
     st.dataframe(p[["KPI", "va", "vb", "delta", "rel"]], hide_index=True, width="stretch",
                  column_config={"va": A, "vb": B, "rel": st.column_config.NumberColumn("Δ%", format="percent")})
+
+# --------------------------------------------------------------------------------------------
+with tab_t:
+    st.markdown(f"Scegli il file **.mat** della stessa manovra per le due opzioni ({A} e {B}). "
+                "La variabile tempo è `time`; gli altri array lunghi quanto `time` sono i segnali.")
+    ca, cb = st.columns(2)
+    mats: dict[str, object] = {"A": None, "B": None}
+    for col, k, lab in ((ca, "A", A), (cb, "B", B)):
+        with col:
+            data, label = file_input(f"mat_{k}", f"File .mat {lab}", None, optional=True, types=["mat"],
+                                     dialog=MAT_DIALOG)
+            if data is not None:
+                try:
+                    m = load_mat(data, label, lab)
+                    mats[k] = m
+                    st.caption(f"{len(m.signals)} segnali · {len(m.time)} campioni · "
+                               f"t = {m.time[0]:.4g} … {m.time[-1]:.4g}")
+                    if m.skipped:
+                        with st.expander(f"{len(m.skipped)} variabili non plottabili"):
+                            st.dataframe([{"variabile": v, "motivo": r} for v, r in m.skipped.items()],
+                                         hide_index=True, width="stretch")
+                except MatError as e:
+                    st.error(str(e))
+    loaded = {k: m for k, m in mats.items() if m is not None}
+    if not loaded:
+        st.info("Carica almeno un file .mat.")
+    else:
+        # variabili: prima quelle presenti in entrambi i file
+        names = {k: set(m.signals) for k, m in loaded.items()}
+        common = set.intersection(*names.values())
+        allv = sorted(set.union(*names.values()), key=lambda v: (v not in common, v.lower()))
+
+        def var_fmt(v: str) -> str:
+            if v in common or len(loaded) == 1:
+                return v
+            return f"{v}  (solo {loaded[next(k for k in loaded if v in names[k])].name})"
+
+        o1, o2, o3 = st.columns([1, 1, 1])
+        n_pan = o1.number_input("Numero di subplot", 1, 12, 2, key="ts_n")
+        h_pan = o2.slider("Altezza subplot (px)", 150, 500, 230, step=10, key="ts_h")
+        shared = o3.checkbox("Asse tempo condiviso (zoom insieme)", value=True, key="ts_shared")
+        show_opts = {"both": f"Entrambi ({A} e {B})", "A": f"Solo {A}", "B": f"Solo {B}"}
+        panels = []
+        for i in range(int(n_pan)):
+            c1, c2 = st.columns([4, 2])
+            vkey = f"ts_vars_{i}"
+            if vkey not in st.session_state:
+                st.session_state[vkey] = [v for v in allv[i:i + 1]]
+            st.session_state[vkey] = [v for v in st.session_state[vkey] if v in allv]   # dopo un cambio file
+            vars_i = c1.multiselect(f"Subplot {i + 1}: variabili", allv, key=vkey, format_func=var_fmt,
+                                    placeholder="scrivi per cercare…")
+            show_i = c2.radio(f"Subplot {i + 1}: mostra", list(show_opts), format_func=show_opts.get,
+                              key=f"ts_show_{i}", horizontal=True)
+            panels.append({"vars": vars_i, "show": show_i})
+        st.plotly_chart(plots.timeseries(mats, panels, shared_x=shared, panel_height=h_pan), width="stretch",
+                        config=PLOT_CFG)
+        st.caption("Con una sola variabile nel subplot: blu = " + A + ", arancio = " + B
+                   + ". Con più variabili: un colore per variabile, linea continua = " + A + ", tratteggiata = "
+                   + B + ". Trascina per zoomare, doppio click per tornare alla vista intera.")
 
 # --------------------------------------------------------------------------------------------
 with tab_d:

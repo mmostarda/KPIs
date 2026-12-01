@@ -47,6 +47,7 @@ oppure `python compare.py --gui`.
 - **📦 Per KPI.** Si sceglie un KPI e si vedono i box plot di tutti i cluster. I KPI sono ordinati dal più rappresentativo, ⭐ indica i consigliati e c'è un campo di ricerca. Sono preselezionati solo i cluster in cui quel KPI varia.
 - **🗂️ Per cluster.** Si sceglie un cluster e si vedono i box plot di più KPI: i consigliati, tutti quelli informativi o una selezione propria. Si possono anche togliere singole manovre.
 - **🎯 Singola manovra.** Mostra il Δ% di ogni KPI per la manovra scelta e il dettaglio di un KPI confrontato con le altre manovre dello stesso sotto-cluster.
+- **📈 Time series.** Scegli un file `.mat` della stessa manovra per ciascuna opzione (A e B). La variabile tempo è `time`; gli altri array lunghi quanto `time` sono i segnali (una matrice N×k diventa `nome[1]`…`nome[k]`). Imposti il numero di subplot e, per ognuno, le variabili e se mostrare entrambe le opzioni o solo una. Con una variabile i colori sono quelli dei file; con più variabili ogni variabile ha un colore e B è tratteggiato. Legge i `.mat` v5/v7 (scipy) e v7.3 (h5py).
 - **📋 Dati e log.** Contiene i test scartati, la classificazione e i dati appaiati.
 
 **Riga di comando** (crea un report HTML che funziona offline e un Excel in `output/`):
