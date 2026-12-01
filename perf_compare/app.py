@@ -119,7 +119,58 @@ except Exception as e:  # noqa: BLE001 - errore di lettura mostrato all'utente
     st.stop()
 
 # copie: build_comparison può rinominare le etichette uguali (e gli oggetti in cache non vanno toccati)
-cmp = an.build_comparison(copy.deepcopy(ta), copy.deepcopy(tb), mapping, only_common=only_common)
+cmp_full = an.build_comparison(copy.deepcopy(ta), copy.deepcopy(tb), mapping, only_common=only_common)
+
+# --------------------------------------------------------------------------------------------
+# Filtro KPI (vale per tutte le viste, i suggerimenti e le esportazioni)
+# --------------------------------------------------------------------------------------------
+
+all_codes = list(cmp_full.kpis)
+const = an.constant_kpis(cmp_full)
+no_const = [k for k in all_codes if k not in const]
+if st.session_state.get("kpi_sig") != tuple(all_codes):    # nuovi file: si riparte da "tutti tranne i costanti"
+    st.session_state["kpi_sig"] = tuple(all_codes)
+    st.session_state["kpi_sel"] = no_const or all_codes
+
+
+def _set_sel(codes):
+    st.session_state["kpi_sel"] = [k for k in all_codes if k in set(codes)]
+
+
+def _add_sel(codes):
+    _set_sel(set(st.session_state["kpi_sel"]) | set(codes))
+
+
+def _del_sel(codes):
+    _set_sel(set(st.session_state["kpi_sel"]) - set(codes))
+
+
+with st.sidebar:
+    st.header("4 · Filtro KPI")
+    q = st.text_input("Cerca KPI", key="kpi_q", placeholder="es. D, I, accel",
+                      help="Codici o parti del nome, separati da virgola. Poi scegli cosa fare con i KPI trovati.")
+    found = an.match_kpis(cmp_full, q) if q.strip() else []
+    if q.strip():
+        st.caption(f"Trovati {len(found)}: " + (", ".join(cmp_full.kpis[k].label for k in found[:8])
+                                                + (" …" if len(found) > 8 else "") if found else "nessuno"))
+    c1, c2 = st.columns(2)
+    c1.button("Solo questi", on_click=_set_sel, args=(found,), disabled=not found, width="stretch",
+              help="Tieni solo i KPI trovati")
+    c2.button("Aggiungi", on_click=_add_sel, args=(found,), disabled=not found, width="stretch",
+              help="Aggiungi i KPI trovati a quelli già inclusi")
+    c1.button("Togli", on_click=_del_sel, args=(found,), disabled=not found, width="stretch",
+              help="Togli i KPI trovati da quelli inclusi")
+    c2.button("Tutti", on_click=_set_sel, args=(all_codes,), width="stretch")
+    st.button("Tutti tranne i costanti", on_click=_set_sel, args=(no_const,), width="stretch",
+              help="KPI sempre uguali in tutte le manovre: " + (", ".join(const) or "nessuno"))
+    with st.expander(f"KPI inclusi: {len(st.session_state['kpi_sel'])} di {len(all_codes)}"):
+        st.multiselect("KPI inclusi", all_codes, key="kpi_sel", label_visibility="collapsed",
+                       format_func=lambda k: cmp_full.kpis[k].label)
+
+if not st.session_state["kpi_sel"]:
+    st.warning("Nessun KPI selezionato: scegline almeno uno nel filtro della barra laterale.")
+    st.stop()
+cmp = an.subset_kpis(cmp_full, st.session_state["kpi_sel"])
 A, B = cmp.labels
 stats = an.kpi_stats(cmp, level)
 groups_rank = an.rank_groups(cmp, stats, level)
@@ -132,7 +183,7 @@ with st.sidebar:
         tpl = io.BytesIO()
         write_mapping_template(list(cmp.kpis), tpl)
         st.download_button("Scarica template mapping", data=tpl.getvalue(), file_name="mapping_KPI_template.xlsx")
-    st.header("4 · Esporta")
+    st.header("5 · Esporta")
     st.download_button("Risultati Excel", data=to_excel_bytes(cmp, level),
                        file_name=f"confronto_{A}_vs_{B}.xlsx")
     if st.button("Prepara report HTML"):
@@ -147,7 +198,8 @@ m1, m2, m3, m4 = st.columns(4)
 m1.metric("Manovre confrontate", int(cmp.tests.paired.sum()))
 m2.metric("Scartate (rosse)", n_removed)
 m3.metric("Cluster" if level == "cluster" else "Sotto-cluster", cmp.tests[level].nunique())
-m4.metric("KPI", len(cmp.kpis), help=f"{len(glob)} informativi in almeno un cluster")
+m4.metric("KPI", f"{len(cmp.kpis)} / {len(cmp_full.kpis)}",
+          help=f"KPI inclusi dal filtro / totali; {len(glob)} informativi in almeno un cluster")
 
 # --------------------------------------------------------------------------------------------
 # Helper di selezione "intelligente"
@@ -181,7 +233,19 @@ with tab_s:
     st.subheader("Cosa guardare")
     for line in an.text_summary(cmp, level):
         st.markdown(f"- {line}")
-    st.plotly_chart(plots.delta_heatmap(cmp, level, stats=stats), width="stretch", config=PLOT_CFG)
+    hm_mode = st.radio("Heatmap", ["Per cluster", "Run per run"], horizontal=True, key="hm_mode")
+    if hm_mode == "Per cluster":
+        st.plotly_chart(plots.delta_heatmap(cmp, level, stats=stats), width="stretch", config=PLOT_CFG)
+    else:
+        h1, h2, h3 = st.columns([3, 1, 1])
+        hm_groups = h1.multiselect("Cluster da mostrare", sorted(cmp.tests[level].unique(), key=sort_key),
+                                   default=sorted(cmp.tests[level].unique(), key=sort_key), key=f"hm_g_{level}")
+        hm_inf = h2.checkbox("Solo KPI che variano", value=True,
+                             help="Lascia vuote le celle dei KPI costanti in quel cluster")
+        hm_txt = h3.checkbox("Valori nelle celle", value=True)
+        st.plotly_chart(plots.delta_heatmap_runs(cmp, level, groups=hm_groups, stats=stats,
+                                                 only_informative=hm_inf, show_text=hm_txt),
+                        width="stretch", config=PLOT_CFG)
     st.caption("Mediana di Δ% robusto = (B − A) / max(media |A|,|B| ; 5% del P95 del KPI). "
                "Blu = B migliore di A per i KPI con 'Migliore' nel mapping (↓ più basso è meglio, ↑ più alto è "
                "meglio); per gli altri rosso = B più alto, blu = B più basso. Il numero è sempre il Δ% col suo segno. "

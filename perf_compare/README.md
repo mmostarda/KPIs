@@ -42,7 +42,8 @@ streamlit run app.py
 oppure `python compare.py --gui`.
 
 - **Barra laterale.** Si scelgono i due file (percorso, "Sfoglia…" o trascinamento), il mapping, il raggruppamento (cluster o sotto-cluster) e le esportazioni (Excel con tutte le tabelle, report HTML).
-- **💡 Suggerimenti.** Contiene il riepilogo in parole, la mappa cluster × KPI della variazione mediana e le classifiche.
+- **Filtro KPI (barra laterale).** Scrivi codici o parti del nome separati da virgola (es. `D, I, accel`), poi usa "Solo questi", "Aggiungi" o "Togli". "Tutti" e "Tutti tranne i costanti" ripristinano la selezione; l'elenco completo è in "KPI inclusi". Il filtro vale per tutte le viste, i suggerimenti e le esportazioni. All'apertura sono esclusi i KPI sempre costanti.
+- **💡 Suggerimenti.** Contiene il riepilogo in parole, la heatmap e le classifiche. La heatmap può essere **per cluster** (mediana del Δ%) o **run per run** (Δ% di ogni manovra, righe raggruppate per cluster, con filtro sui cluster). Il blu indica un miglioramento secondo la colonna "Migliore" del mapping; senza direzione rosso = aumento, blu = diminuzione.
 - **📦 Per KPI.** Si sceglie un KPI e si vedono i box plot di tutti i cluster. I KPI sono ordinati dal più rappresentativo, ⭐ indica i consigliati e c'è un campo di ricerca. Sono preselezionati solo i cluster in cui quel KPI varia.
 - **🗂️ Per cluster.** Si sceglie un cluster e si vedono i box plot di più KPI: i consigliati, tutti quelli informativi o una selezione propria. Si possono anche togliere singole manovre.
 - **🎯 Singola manovra.** Mostra il Δ% di ogni KPI per la manovra scelta e il dettaglio di un KPI confrontato con le altre manovre dello stesso sotto-cluster.
@@ -53,6 +54,7 @@ oppure `python compare.py --gui`.
 ```bat
 python compare.py                                  rem usa i file in perfcompare\defaults.py
 python compare.py A.xlsx B.xlsx -m mapping_KPI.xlsx --level subcluster
+python compare.py --kpi "D,I,accel"                rem solo i KPI indicati
 ```
 
 Se non si indicano file e quelli in `perfcompare/defaults.py` non esistono, si apre la finestra di scelta file.

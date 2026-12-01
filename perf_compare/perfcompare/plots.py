@@ -165,6 +165,58 @@ def delta_heatmap(cmp: Comparison, level: str = "cluster", kpis: list[str] | Non
                         "vuoto = KPI costante/assente" + ("; ↓/↑ = più basso/alto è meglio" if any_dir else "") + ")", (260 if named else 120) + 42 * len(groups))
 
 
+def delta_heatmap_runs(cmp: Comparison, level: str = "cluster", groups: list[str] | None = None,
+                       kpis: list[str] | None = None, stats: pd.DataFrame | None = None,
+                       only_informative: bool = True, show_text: bool = True) -> go.Figure:
+    """Mappa run × KPI: Δ% di ogni manovra (righe raggruppate per cluster), stessi colori della mappa
+    per cluster (blu = migliora secondo 'Migliore', altrimenti blu = diminuisce)."""
+    from .analysis import _verdict, kpi_stats
+    p = cmp.paired
+    if kpis:
+        p = p[p.kpi.isin(kpis)]
+    if groups:
+        p = p[p[level].isin(groups)]
+    if only_informative:
+        s = stats if stats is not None else kpi_stats(cmp, level)
+        ok = set(map(tuple, s.loc[s.informative, ["group", "kpi"]].to_numpy()))
+        p = p[[(g, k) in ok for g, k in zip(p[level], p.kpi)]]
+    if p.empty:
+        return _empty("Nessun dato con i filtri scelti")
+    cols = [k for k in cmp.kpis if k in set(p.kpi)]
+    rows = sorted(p[[level, "TestName"]].drop_duplicates().itertuples(index=False),
+                  key=lambda r: (sort_key(r[0]), r[1]))
+    pos = {(g, t): i for i, (g, t) in enumerate(rows)}
+    z = np.full((len(rows), len(cols)), np.nan)
+    txt = np.full(z.shape, "", dtype=object)
+    hover = np.full(z.shape, "", dtype=object)
+    a, b = cmp.labels
+    for r in p.itertuples():
+        i, j = pos[(getattr(r, level), r.TestName)], cols.index(r.kpi)
+        info = cmp.kpis[r.kpi]
+        z[i, j] = r.rel * 100 * direction_sign(info)
+        txt[i, j] = f"{r.rel:+.0%}"
+        v = _verdict(r.rel, info, b)
+        hover[i, j] = (f"{a}: {r.va:.4g}<br>{b}: {r.vb:.4g}<br>Δ%: {r.rel:+.1%}"
+                       + (f" → {v}" if v else ""))
+    lim = max(5.0, float(np.nanpercentile(np.abs(z), 95)) if np.isfinite(z).any() else 5.0)
+    any_dir = any(cmp.kpis[k].better for k in cols)
+    fig = go.Figure(go.Heatmap(
+        z=z, x=[_trim(cmp.kpis[k].label, 28) + _arrow(cmp.kpis[k]) for k in cols],
+        y=[[_short(g) for g, _ in rows], [t for _, t in rows]],     # asse a due livelli: cluster / run
+        text=txt, texttemplate="%{text}" if show_text else None, textfont=dict(size=10), customdata=hover,
+        colorscale="RdBu_r", zmid=0, zmin=-lim, zmax=lim, xgap=1, ygap=1,
+        colorbar=dict(title=("rosso = peggiora<br>blu = migliora<br>(senza direzione:<br>rosso +, blu −)"
+                             if any_dir else "Δ% B vs A"), ticksuffix="" if any_dir else "%",
+                      showticklabels=not any_dir),
+        hovertemplate="%{y}<br>KPI %{x}<br>%{customdata}<extra></extra>"))
+    fig.update_layout(plot_bgcolor="rgba(128,128,128,0.12)")
+    named = any(cmp.kpis[k].name != k for k in cols)
+    fig.update_xaxes(side="bottom" if named else "top", tickangle=-45 if named else 0, automargin=True)
+    fig.update_yaxes(autorange="reversed", automargin=True, tickfont=dict(size=11))
+    return _layout(fig, f"Δ% run per run ({b} rispetto a {a}; vuoto = KPI costante nel cluster)",
+                   (260 if named else 130) + 24 * len(rows))
+
+
 def maneuver_delta(cmp: Comparison, test: str, kpis: list[str] | None = None) -> go.Figure:
     """Singola manovra: Δ% di ogni KPI (barre orizzontali ordinate) con i valori nei tooltip."""
     p = cmp.paired[cmp.paired.TestName == test]

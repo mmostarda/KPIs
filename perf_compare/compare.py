@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from perfcompare import defaults  # noqa: E402
-from perfcompare.analysis import build_comparison, text_summary  # noqa: E402
+from perfcompare.analysis import build_comparison, match_kpis, subset_kpis, text_summary  # noqa: E402
 from perfcompare.loader import read_mapping, read_perftable, write_mapping_template  # noqa: E402
 
 EXCEL_TYPES = [("Excel", "*.xlsx *.xlsm"), ("Tutti i file", "*.*")]
@@ -66,6 +66,8 @@ def main(argv=None) -> int:
                     help="raggruppamento: cluster o sotto-cluster (Jump/Split/Uniform per le Mesh)")
     ap.add_argument("--all-tests", action="store_true",
                     help="tieni nei box plot anche i test validi in un solo file")
+    ap.add_argument("--kpi", metavar="TESTO",
+                    help="filtro KPI: codici o parti del nome separati da virgola (es. \"D,I,accel\")")
     ap.add_argument("--name-a", help="etichetta del file A (default: parte finale del nome file)")
     ap.add_argument("--name-b", help="etichetta del file B")
     ap.add_argument("--gui", action="store_true", help="apri l'interfaccia grafica")
@@ -89,6 +91,11 @@ def main(argv=None) -> int:
     mpath = Path(args.mapping) if args.mapping else defaults.resolve(defaults.MAPPING)
     mapping = read_mapping(mpath) if mpath else {}
     cmp = build_comparison(a, b, mapping, only_common=not args.all_tests)
+    if args.kpi:
+        chosen = match_kpis(cmp, args.kpi)
+        if not chosen:
+            sys.exit(f"Nessun KPI corrisponde a: {args.kpi}")
+        cmp = subset_kpis(cmp, chosen)
 
     print(f"A = {a.name}: {fa}\nB = {b.name}: {fb}\nMapping: {mpath or '(nessuno: uso i codici colonna)'}\n")
     for line in cmp.log:

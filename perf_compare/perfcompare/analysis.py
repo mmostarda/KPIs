@@ -18,7 +18,7 @@ Metriche usate (tutte calcolate test per test, sui test presenti e validi in ent
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import comb, sqrt
 
 import numpy as np
@@ -47,6 +47,36 @@ class Comparison:
     @property
     def labels(self) -> tuple[str, str]:
         return self.a.name, self.b.name
+
+
+def subset_kpis(cmp: Comparison, codes) -> Comparison:
+    """Stesso confronto ristretto ai KPI indicati (ordine originale delle colonne)."""
+    keep = [k for k in cmp.kpis if k in set(codes)]
+    if len(keep) == len(cmp.kpis):
+        return cmp
+    s = set(keep)
+    return replace(cmp, kpis={k: cmp.kpis[k] for k in keep}, long=cmp.long[cmp.long.kpi.isin(s)],
+                   paired=cmp.paired[cmp.paired.kpi.isin(s)],
+                   log=cmp.log + [f"Filtro KPI: {len(keep)} KPI inclusi su {len(cmp.kpis)}"])
+
+
+def match_kpis(cmp: Comparison, query: str) -> list[str]:
+    """KPI il cui codice o nome contiene uno dei termini (separati da virgola), maiuscole indifferenti.
+    Un termine che coincide esattamente con un codice seleziona solo quel codice."""
+    terms = [t.strip().lower() for t in query.split(",") if t.strip()]
+    out = []
+    for k, info in cmp.kpis.items():
+        for t in terms:
+            if t == k.lower() or (t not in {c.lower() for c in cmp.kpis} and t in info.label.lower()):
+                out.append(k)
+                break
+    return out
+
+
+def constant_kpis(cmp: Comparison) -> list[str]:
+    """KPI costanti (o vuoti) in tutte le manovre confrontate di entrambi i file."""
+    n = cmp.long.groupby("kpi").value.nunique()
+    return [k for k in cmp.kpis if n.get(k, 0) <= 1]
 
 
 def _unique_names(a: PerfTable, b: PerfTable) -> None:

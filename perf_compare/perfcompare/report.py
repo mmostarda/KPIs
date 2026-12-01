@@ -112,7 +112,8 @@ def build_html(cmp: an.Comparison, level: str = "cluster") -> str:
              "<h3>Manovre con le differenze maggiori</h3>", _table(_pct(man, ["mediana_abs_rel"]), 15),
              "<h3>Coppie manovra × KPI più diverse</h3>", _table(_pct(an.with_kpi_names(pairs, cmp), ["rel"]), 15),
              "<h2 id='heat'>Mappa Δ% cluster × KPI</h2>",
-             _fig(plots.delta_heatmap(cmp, level, stats=stats), first=True)]
+             _fig(plots.delta_heatmap(cmp, level, stats=stats), first=True),
+             "<h3>Run per run</h3>", _fig(plots.delta_heatmap_runs(cmp, level, stats=stats))]
 
     # box plot per KPI: un menu a tendina per scegliere quale mostrare
     inf_kpis = [k for k in glob.kpi] + [k for k in cmp.kpis if k not in set(glob.kpi)]

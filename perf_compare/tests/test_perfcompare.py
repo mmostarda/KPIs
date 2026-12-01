@@ -101,3 +101,17 @@ def test_heatmap_colors_follow_better_direction():
     for k, sign in (("D", 1), ("G", -1), ("E", 1)):         # alto: colore col segno girato
         med = stats[(stats.group == "Laterale (MeshRxx)") & (stats.kpi == k)].median_rel.iloc[0]
         assert hm.z[lat][cols.index(k)] == pytest.approx(med * 100 * sign)
+
+
+def test_kpi_filter_and_run_heatmap():
+    from perfcompare.plots import delta_heatmap_runs
+    a = read_perftable(DATA / "Res_PerfTable_NN.xlsx")
+    b = read_perftable(DATA / "Res_PerfTable_SS.xlsx")
+    cmp = an.build_comparison(a, b)
+    assert an.constant_kpis(cmp) == ["A", "B", "C"]
+    assert an.match_kpis(cmp, "d, o") == ["D", "O"]            # codice esatto: solo quel codice
+    sub = an.subset_kpis(cmp, ["O", "D"])
+    assert list(sub.kpis) == ["D", "O"] and set(sub.paired.kpi) == {"D", "O"}
+    assert len(cmp.kpis) == 27                                 # l'originale non cambia
+    hm = delta_heatmap_runs(sub, groups=["Laterale (MeshRxx)"]).data[0]
+    assert len(hm.y[1]) == 4 and len(hm.x) == 2                # 4 run laterali × 2 KPI
