@@ -18,6 +18,7 @@ PREFIX_RULES: list[tuple[str, str]] = [
     ("ObsBp", "Obstacle Avoidance Brake"),
     ("SWD", "Sine With Dwell"),
     ("TCS", "Traction Control"),
+    ("PSDC", "RoughRoad"),
 ]
 
 # MeshR<raggio>_<superficie>...: raggio 0 = longitudinale, > 0 = laterale

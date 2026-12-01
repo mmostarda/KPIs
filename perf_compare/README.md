@@ -16,6 +16,7 @@ Confronta due Excel `Res_PerfTable_*.xlsx` (stesso formato: colonna `TestName` +
    | `ObsBp` | Obstacle Avoidance Brake | |
    | `SWD` | Sine With Dwell | |
    | `TCS` | Traction Control | |
+   | `PSDC` | RoughRoad | |
    | altro | Altro (non classificato) | |
 
    Le regole sono in `perfcompare/clusters.py` e si possono estendere.

@@ -23,7 +23,8 @@ DATA = Path(__file__).resolve().parent.parent / "sample_data"
     ("ObsBp1LR0R0_UnMu1to1_V50kph", "Obstacle Avoidance Brake", None),
     ("SWDFlatR90_500_S0to0deg", "Sine With Dwell", None),
     ("TCSMeshR0_UnMu1to1_V10kph", "Traction Control", None),   # TCS vince su MeshR0
-    ("PSDC_UnMu1to1_V100kph", OTHER, None),
+    ("PSDC_UnMu1to1_V100kph", "RoughRoad", None),
+    ("XYZ_UnMu1to1_V100kph", OTHER, None),
 ])
 def test_classify(test, cluster, sub):
     c, s = classify(test)
