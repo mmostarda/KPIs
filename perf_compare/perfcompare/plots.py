@@ -274,24 +274,26 @@ GL_THRESHOLD = 20000   # oltre questi punti si usa WebGL (molto più veloce)
 
 
 def timeseries(mats: dict[str, object], panels: list[dict], shared_x: bool = True,
-               panel_height: int = 230) -> go.Figure:
-    """N subplot di segnali nel tempo.
+               panel_height: int = 230, cols: int = 1) -> go.Figure:
+    """Segnali nel tempo su una griglia di subplot (righe × colonne, riempita per righe).
 
     mats:   {"A": MatSignals | None, "B": MatSignals | None}
     panels: [{"vars": [...], "show": "both" | "A" | "B"}, ...]  uno per subplot
-    Con un solo segnale nel subplot i colori sono quelli dei file (blu A, arancio B); con più segnali
-    ogni segnale ha il suo colore e il file B è tratteggiato.
+    Ogni subplot ha sempre l'asse tempo con i valori. Con un solo segnale nel subplot i colori sono
+    quelli dei file (blu A, arancio B); con più segnali ogni segnale ha il suo colore e B è tratteggiato.
     """
     panels = panels or [{"vars": [], "show": "both"}]
-    n = len(panels)
-    titles = []
-    for p in panels:
-        t = ", ".join(p["vars"]) or "(nessuna variabile)"
-        titles.append(_trim(t, 90))
-    fig = make_subplots(rows=n, cols=1, shared_xaxes=shared_x, subplot_titles=titles,
-                        vertical_spacing=min(0.08, 0.35 / n) if n > 1 else 0.05)
+    cols = max(1, min(cols, len(panels)))
+    rows = math.ceil(len(panels) / cols)
+    height = panel_height * rows + 95 * (rows - 1) + 110
+    titles = [_trim(", ".join(p["vars"]) or "(nessuna variabile)", 90 // cols + 10) for p in panels]
+    # spazio tra le righe per i valori e il titolo dell'asse tempo (~95 px)
+    vsp = min(95 / height, 0.9 / max(rows - 1, 1)) if rows > 1 else 0.0
+    fig = make_subplots(rows=rows, cols=cols, subplot_titles=titles, vertical_spacing=vsp,
+                        horizontal_spacing=0.07 if cols > 1 else 0.02)
     missing = []
     for i, p in enumerate(panels):
+        r, c = divmod(i, cols)
         keys = ["A", "B"] if p["show"] == "both" else [p["show"]]
         keys = [k for k in keys if mats.get(k) is not None]
         legend = "legend" if i == 0 else f"legend{i + 1}"
@@ -311,21 +313,27 @@ def timeseries(mats: dict[str, object], panels: list[dict], shared_x: bool = Tru
                                     else m.name, line=dict(color=color, dash=dash, width=1.5),
                                     legend=legend,
                                     hovertemplate=f"{var} · {m.name}<br>t=%{{x:.4g}}<br>%{{y:.5g}}<extra></extra>"),
-                              row=i + 1, col=1)
+                              row=r + 1, col=c + 1)
         if len(p["vars"]) == 1:
-            fig.update_yaxes(title_text=_trim(p["vars"][0], 30), row=i + 1, col=1)
-    fig.update_xaxes(gridcolor=GRID)
-    fig.update_xaxes(title_text="time", row=n, col=1)
+            fig.update_yaxes(title_text=_trim(p["vars"][0], 30), row=r + 1, col=c + 1)
+    # asse tempo su ogni subplot, sempre con i valori; zoom in comune se richiesto
+    fig.update_xaxes(gridcolor=GRID, showticklabels=True, title_text="time", title_standoff=14, automargin=True,
+                     title_font=dict(size=11), tickfont=dict(size=10))
+    if shared_x:
+        fig.update_xaxes(matches="x")
     fig.update_yaxes(gridcolor=GRID, zerolinecolor=GRID)
-    # una legenda per subplot, accanto al suo grafico
-    for i in range(n):
-        dom = fig.layout[f"yaxis{i + 1 if i else ''}"].domain
+    # una legenda per subplot: a destra se c'è una sola colonna, dentro il riquadro (in alto a destra) se più
+    for i in range(len(panels)):
+        sfx = "" if i == 0 else str(i + 1)
+        xd, yd = fig.layout[f"xaxis{sfx}"].domain, fig.layout[f"yaxis{sfx}"].domain
+        pos = (dict(x=1.01, xanchor="left", y=yd[1], yanchor="top") if cols == 1 else
+               dict(x=xd[1], xanchor="right", y=yd[1], yanchor="top", bgcolor="rgba(255,255,255,0.75)"))
         fig.update_layout({("legend" if i == 0 else f"legend{i + 1}"): dict(
-            x=1.01, xanchor="left", y=dom[1], yanchor="top", font=dict(size=11), bgcolor="rgba(0,0,0,0)")})
+            font=dict(size=10 if cols > 1 else 11), **({"bgcolor": "rgba(0,0,0,0)"} | pos))})
     for a in fig.layout.annotations:
         a.font.size = 12
-    fig.update_layout(template="plotly_white", height=panel_height * n + 80, hovermode="x unified" if n == 1
-                      else "closest", margin=dict(l=70, r=20, t=50, b=40),
+    fig.update_layout(template="plotly_white", height=height, hovermode="closest",
+                      margin=dict(l=70, r=20, t=50, b=40),
                       title=dict(text="Time series" + (f" — mancano: {', '.join(missing[:6])}" if missing else ""),
                                  x=0.01, font=dict(size=14)))
     return fig

@@ -52,3 +52,13 @@ def test_timeseries_panels(tmp_path):
     names = [(t.name, t.yaxis) for t in fig.data]
     assert names == [("NN", "y"), ("SS", "y"), ("vx · SS", "y2"), ("extra_b · SS", "y2"), ("NN", "y3")]
     assert fig.data[3].line.dash == "dash"                         # più segnali: B tratteggiato
+
+
+def test_timeseries_grid_has_time_axis_everywhere(tmp_path):
+    a = read_mat(_v5(tmp_path / "a.mat"), name="NN")
+    panels = [{"vars": ["vx"], "show": "both"}] * 4
+    fig = timeseries({"A": a, "B": None}, panels, cols=2)
+    xs = [fig.layout[f"xaxis{s}"] for s in ("", "2", "3", "4")]
+    assert all(x.showticklabels and x.title.text == "time" for x in xs)
+    assert xs[1].domain[0] > 0.5 and xs[2].domain[0] < 0.5          # 2 colonne: 2° a destra, 3° a sinistra
+    assert all(x.matches == "x" for x in xs)

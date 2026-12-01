@@ -395,24 +395,30 @@ with tab_t:
                 return v
             return f"{v}  (solo {loaded[next(k for k in loaded if v in names[k])].name})"
 
-        o1, o2, o3 = st.columns([1, 1, 1])
-        n_pan = o1.number_input("Numero di subplot", 1, 12, 2, key="ts_n")
-        h_pan = o2.slider("Altezza subplot (px)", 150, 500, 230, step=10, key="ts_h")
-        shared = o3.checkbox("Asse tempo condiviso (zoom insieme)", value=True, key="ts_shared")
+        o1, o2, o3, o4 = st.columns([1, 1, 1.4, 1.4])
+        n_rows = int(o1.number_input("Righe", 1, 8, 2, key="ts_rows"))
+        n_cols = int(o2.number_input("Colonne", 1, 4, 1, key="ts_cols"))
+        h_pan = o3.slider("Altezza di ogni subplot (px)", 150, 500, 260, step=10, key="ts_h")
+        shared = o4.checkbox("Asse tempo condiviso (zoom insieme)", value=True, key="ts_shared")
         show_opts = {"both": f"Entrambi ({A} e {B})", "A": f"Solo {A}", "B": f"Solo {B}"}
         panels = []
-        for i in range(int(n_pan)):
+        st.caption(f"Griglia {n_rows} × {n_cols}: i subplot sono numerati per righe "
+                   "(riga 1: colonna 1, 2, …; poi riga 2).")
+        for i in range(n_rows * n_cols):
+            r, c = divmod(i, n_cols)
+            tag = f"Subplot {i + 1} (riga {r + 1}, col. {c + 1})" if n_cols > 1 else f"Subplot {i + 1}"
             c1, c2 = st.columns([4, 2])
             vkey = f"ts_vars_{i}"
             if vkey not in st.session_state:
                 st.session_state[vkey] = [v for v in allv[i:i + 1]]
             st.session_state[vkey] = [v for v in st.session_state[vkey] if v in allv]   # dopo un cambio file
-            vars_i = c1.multiselect(f"Subplot {i + 1}: variabili", allv, key=vkey, format_func=var_fmt,
+            vars_i = c1.multiselect(f"{tag}: variabili", allv, key=vkey, format_func=var_fmt,
                                     placeholder="scrivi per cercare…")
-            show_i = c2.radio(f"Subplot {i + 1}: mostra", list(show_opts), format_func=show_opts.get,
+            show_i = c2.radio(f"{tag}: mostra", list(show_opts), format_func=show_opts.get,
                               key=f"ts_show_{i}", horizontal=True)
             panels.append({"vars": vars_i, "show": show_i})
-        st.plotly_chart(plots.timeseries(mats, panels, shared_x=shared, panel_height=h_pan), width="stretch",
+        st.plotly_chart(plots.timeseries(mats, panels, shared_x=shared, panel_height=h_pan, cols=n_cols),
+                        width="stretch",
                         config=PLOT_CFG)
         st.caption("Con una sola variabile nel subplot: blu = " + A + ", arancio = " + B
                    + ". Con più variabili: un colore per variabile, linea continua = " + A + ", tratteggiata = "
