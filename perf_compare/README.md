@@ -13,7 +13,7 @@ Confronta due Excel `Res_PerfTable_*.xlsx` (stesso formato: colonna `TestName` +
    | `DLC` | Double Lane Change | |
    | `MeshR0_` | Longitudinale | `Jp` Jump · `Sp` Split · `Un` Uniform |
    | `MeshRxx_` (xx > 0) | Laterale | `Jp` Jump · `Sp` Split · `Un` Uniform |
-   | `ObsBp` | Obstacle Avoidance Brake | |
+   | `ObsBp` | Bump | |
    | `SWD` | Sine With Dwell | |
    | `TCS` | Traction Control | |
    | `PSDC` | RoughRoad | |

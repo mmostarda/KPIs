@@ -20,7 +20,7 @@ DATA = Path(__file__).resolve().parent.parent / "sample_data"
     ("MeshR0_UnMu1to1_V100kph", MESH_LONG, "Uniform"),
     ("MeshR100_SpMu1to04_V65kph", MESH_LAT, "Split"),
     ("MeshR35_UnMu1to1_V50kph", MESH_LAT, "Uniform"),
-    ("ObsBp1LR0R0_UnMu1to1_V50kph", "Obstacle Avoidance Brake", None),
+    ("ObsBp1LR0R0_UnMu1to1_V50kph", "Bump", None),
     ("SWDFlatR90_500_S0to0deg", "Sine With Dwell", None),
     ("TCSMeshR0_UnMu1to1_V10kph", "Traction Control", None),   # TCS vince su MeshR0
     ("PSDC_UnMu1to1_V100kph", "RoughRoad", None),

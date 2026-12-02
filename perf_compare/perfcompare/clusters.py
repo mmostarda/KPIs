@@ -15,7 +15,7 @@ import pandas as pd
 PREFIX_RULES: list[tuple[str, str]] = [
     ("CRC", "Constant Radius Cornering"),
     ("DLC", "Double Lane Change"),
-    ("ObsBp", "Obstacle Avoidance Brake"),
+    ("ObsBp", "Bump"),
     ("SWD", "Sine With Dwell"),
     ("TCS", "Traction Control"),
     ("PSDC", "RoughRoad"),
