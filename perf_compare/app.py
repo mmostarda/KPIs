@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE))
 
 from perfcompare import analysis as an  # noqa: E402
 from perfcompare import defaults, plots  # noqa: E402
+from perfcompare import calc  # noqa: E402
 from perfcompare import settings_store as store  # noqa: E402
 from perfcompare.clusters import sort_key  # noqa: E402
 from perfcompare.matfiles import MatError, read_mat  # noqa: E402
@@ -438,7 +439,8 @@ with tab_t:
         return {"rows": int(st.session_state.get("ts_rows", 2)), "cols": int(st.session_state.get("ts_cols", 1)),
                 "height": int(st.session_state.get("ts_h", 260)), "shared": bool(st.session_state.get("ts_shared", True)),
                 "panels": [{"vars": list(st.session_state.get(f"ts_vars_{i}", [])),
-                            "show": st.session_state.get(f"ts_show_{i}", "both")} for i in range(n)]}
+                            "show": st.session_state.get(f"ts_show_{i}", "both")} for i in range(n)],
+                "calc": st.session_state.get("ts_calc", "")}
 
     def _ts_apply(values) -> str:
         # applicato al prossimo disegno dei controlli (i widget esistono solo con un .mat caricato)
@@ -468,18 +470,116 @@ with tab_t:
     if not loaded:
         st.info("Carica almeno un file .mat.")
     else:
-        # variabili: prima quelle presenti in entrambi i file
+        pend = st.session_state.pop("ts_pending", None)
+        if pend and "calc" in pend:
+            st.session_state["ts_calc"] = pend["calc"]
+        # il testo dei calcoli sopravvive anche se per un attimo nessun .mat è caricato
+        st.session_state.setdefault("ts_calc", st.session_state.get("ts_calc_saved", ""))
+        for k, v in TS_DEFAULTS.items():
+            st.session_state.setdefault(k, v)
+        preset_ui("time_series", "impostazioni del grafico e calcoli", collect=_ts_collect, apply=_ts_apply)
+
+        # ---------------- Calcoli: statistiche e nuovi segnali ----------------
+        base_names = sorted(set().union(*(m.signals for m in loaded.values())), key=str.lower)
+        t_lo = float(min(m.time[0] for m in loaded.values()))
+        t_hi = float(max(m.time[-1] for m in loaded.values()))
+        CALC_FUNCS = {"std": "deviazione standard", "mean": "media", "rms": "RMS", "min": "minimo",
+                      "max": "massimo", "p2p": "picco-picco", "derivative": "derivata", "integral": "integrale",
+                      "lowpass": "filtro passa-basso", "movmean": "media mobile"}
+
+        def _add_calc_line():
+            f = st.session_state["cb_func"]
+            sig = st.session_state["cb_sig"]
+            arg = calc.ident(sig) if sig not in st.session_state.get("ts_derived", []) else sig
+            if f in calc.STAT_FUNCS:
+                a, b = st.session_state["cb_range"]
+                expr = f"{f}({arg})" if (a, b) == (t_lo, t_hi) else f"{f}({arg}, {a:g}, {b:g})"
+            elif f == "lowpass":
+                expr = f"lowpass({arg}, {st.session_state['cb_fc']:g})"
+            elif f == "movmean":
+                expr = f"movmean({arg}, {st.session_state['cb_win']:g})"
+            else:
+                expr = f"{f}({arg})"
+            name = st.session_state.get("cb_name", "").strip() or f"{f}{calc.ident(sig)}"
+            cur = st.session_state.get("ts_calc", "").rstrip("\n")
+            st.session_state["ts_calc"] = (cur + "\n" if cur else "") + f"{name} = {expr}"
+            st.session_state["cb_name"] = ""
+
+        with st.expander("🧮 Calcoli: statistiche e nuovi segnali", expanded=True):
+            st.caption("Costruisci una riga qui sotto oppure scrivila direttamente nelle definizioni. "
+                       "Ogni riga viene calcolata su entrambi i file; i risultati si plottano come gli altri segnali.")
+            b1, b2, b3, b4, b5 = st.columns([1.3, 1.6, 2.4, 1.3, 0.9])
+            f_sel = b1.selectbox("Funzione", list(CALC_FUNCS), key="cb_func",
+                                 format_func=lambda f: f"{f} · {CALC_FUNCS[f]}")
+            sig_opts = base_names + [d for d in st.session_state.get("ts_derived", []) if d not in base_names]
+            b2.selectbox("Segnale", sig_opts, key="cb_sig")
+            if f_sel in calc.STAT_FUNCS:
+                if "cb_range" not in st.session_state or not (
+                        t_lo <= st.session_state["cb_range"][0] <= st.session_state["cb_range"][1] <= t_hi):
+                    st.session_state["cb_range"] = (t_lo, t_hi)
+                b3.slider("Intervallo di tempo (t1, t2)", t_lo, t_hi, key="cb_range",
+                          step=max((t_hi - t_lo) / 1000, 1e-6))
+            elif f_sel == "lowpass":
+                b3.number_input("Frequenza di taglio (Hz)", min_value=0.0, value=10.0, key="cb_fc", format="%g")
+            elif f_sel == "movmean":
+                b3.number_input("Finestra (s)", min_value=0.0, value=0.1, key="cb_win", format="%g")
+            else:
+                b3.caption("Nessun parametro: vale su tutto il segnale.")
+            b4.text_input("Nome", key="cb_name", placeholder=f"{f_sel}{calc.ident(st.session_state['cb_sig'])}"
+                          if st.session_state.get("cb_sig") else "nome")
+            b5.button("Aggiungi", on_click=_add_calc_line, width="stretch", key="cb_add")
+            st.text_area("Definizioni (una per riga: nome = espressione)", key="ts_calc", height=150,
+                         placeholder="stdAx = std(Ax, 10, 50)\nJerkAx = derivative(Ax)\n"
+                                     "JerkAxF = derivative(lowpass(Ax, 10))",
+                         help="Ctrl+Invio per applicare")
+            st.session_state["ts_calc_saved"] = st.session_state["ts_calc"]
+            with st.popover("Funzioni disponibili"):
+                st.markdown(calc.help_text())
+
+            defs = calc.parse(st.session_state["ts_calc"])
+            results = {k: calc.evaluate(defs, m) for k, m in loaded.items()}
+            # errori: una riga per messaggio (uguale nei due file = mostrato una volta)
+            errs: dict[tuple[int, str], list[str]] = {}
+            for k, r in results.items():
+                for ln, msg in r.errors.items():
+                    errs.setdefault((ln, msg), []).append(loaded[k].name)
+            for (ln, msg), who in sorted(errs.items()):
+                src = "" if len(who) == len(loaded) else f" ({', '.join(who)})"
+                st.error(f"Riga {ln}{src}: {msg}")
+            stat_rows = []
+            for d in defs:
+                vals = {k: r.stats.get(d.name) for k, r in results.items()}
+                if any(v is not None for v in vals.values()):
+                    va, vb = vals.get("A"), vals.get("B")
+                    row = {"nome": d.name, "espressione": d.expr, A: va, B: vb}
+                    if va is not None and vb is not None:
+                        row[f"Δ ({B} − {A})"] = vb - va
+                        row["Δ%"] = (vb - va) / abs(va) if va else None
+                    stat_rows.append(row)
+            if stat_rows:
+                st.markdown("**Valori statistici**")
+                st.dataframe(stat_rows, hide_index=True, width="stretch",
+                             column_config={"Δ%": st.column_config.NumberColumn("Δ%", format="percent")})
+            derived = [d.name for d in defs if any(d.name in r.signals for r in results.values())]
+            st.session_state["ts_derived"] = derived
+            if derived:
+                st.caption("Segnali calcolati, disponibili nei subplot (ƒ): " + ", ".join(derived))
+
+        mats = {k: (calc.with_derived(m, results[k]) if m is not None else None) for k, m in mats.items()}
+        loaded = {k: m for k, m in mats.items() if m is not None}
+
+        # variabili: prima i segnali calcolati, poi quelli presenti in entrambi i file
         names = {k: set(m.signals) for k, m in loaded.items()}
         common = set.intersection(*names.values())
-        allv = sorted(set.union(*names.values()), key=lambda v: (v not in common, v.lower()))
+        allv = sorted(set.union(*names.values()), key=lambda v: (v not in derived, v not in common, v.lower()))
 
         def var_fmt(v: str) -> str:
+            tag = "ƒ " if v in derived else ""
             if v in common or len(loaded) == 1:
-                return v
-            return f"{v}  (solo {loaded[next(k for k in loaded if v in names[k])].name})"
+                return tag + v
+            return f"{tag}{v}  (solo {loaded[next(k for k in loaded if v in names[k])].name})"
 
         ts_note = ""
-        pend = st.session_state.pop("ts_pending", None)
         if pend:                                         # preset da applicare prima di creare i widget
             st.session_state["ts_rows"] = int(min(8, max(1, pend.get("rows", 2))))
             st.session_state["ts_cols"] = int(min(4, max(1, pend.get("cols", 1))))
@@ -493,9 +593,6 @@ with tab_t:
                     else "both"
             if lost:
                 ts_note = "Variabili del preset non presenti in questi .mat: " + ", ".join(dict.fromkeys(lost))
-        for k, v in TS_DEFAULTS.items():
-            st.session_state.setdefault(k, v)
-        preset_ui("time_series", "impostazioni del grafico", collect=_ts_collect, apply=_ts_apply)
         if ts_note:
             st.warning(ts_note)
         o1, o2, o3, o4 = st.columns([1, 1, 1.4, 1.4])

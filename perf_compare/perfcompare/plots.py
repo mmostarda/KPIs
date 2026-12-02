@@ -303,13 +303,15 @@ def timeseries(mats: dict[str, object], panels: list[dict], shared_x: bool = Tru
                 if var not in m.signals:
                     missing.append(f"{var} ({m.name})")
                     continue
-                y = m.signals[var]
+                y, x = m.signals[var], m.time
+                if len(y) > 2 and np.all(y == y[0]):       # costante (es. statistica): bastano 2 punti
+                    x, y = np.array([m.time[0], m.time[-1]]), np.array([y[0], y[0]])
                 if len(p["vars"]) == 1:
                     color, dash = COLORS[0 if k == "A" else 1], "solid"
                 else:
                     color, dash = VAR_COLORS[vi % len(VAR_COLORS)], ("solid" if k == "A" else "dash")
                 trace = go.Scattergl if len(y) > GL_THRESHOLD else go.Scatter
-                fig.add_trace(trace(x=m.time, y=y, mode="lines", name=f"{var} · {m.name}" if len(p["vars"]) > 1
+                fig.add_trace(trace(x=x, y=y, mode="lines", name=f"{var} · {m.name}" if len(p["vars"]) > 1
                                     else m.name, line=dict(color=color, dash=dash, width=1.5),
                                     legend=legend,
                                     hovertemplate=f"{var} · {m.name}<br>t=%{{x:.4g}}<br>%{{y:.5g}}<extra></extra>"),

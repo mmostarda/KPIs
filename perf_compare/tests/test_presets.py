@@ -55,6 +55,8 @@ def test_time_series_preset_survives_restart(env):
     at.number_input(key="ts_cols").set_value(2).run()
     at.multiselect(key="ts_vars_1").set_value(["ay", "yaw"]).run()
     at.radio(key="ts_show_2").set_value("B").run()
+    at.text_area(key="ts_calc").set_value("stdAx = std(ay, 0.5, 1.5)\nJerk = derivative(ay)").run()
+    at.multiselect(key="ts_vars_0").set_value(["ay", "stdAx"]).run()
     at.text_input(key="pname_time_series").set_value("Dinamica").run()
     _button(at, "psave_time_series").click().run()
     saved = json.loads(settings.read_text())["time_series"]["presets"]["Dinamica"]
@@ -64,6 +66,8 @@ def test_time_series_preset_survives_restart(env):
     assert at2.number_input(key="ts_cols").value == 2
     assert at2.multiselect(key="ts_vars_1").value == ["ay", "yaw"]
     assert at2.radio(key="ts_show_2").value == "B"
+    assert at2.text_area(key="ts_calc").value.startswith("stdAx = std(ay")
+    assert at2.multiselect(key="ts_vars_0").value == ["ay", "stdAx"]      # il segnale calcolato resta nel subplot
 
     # "Avvio senza preset": al rilancio si torna ai valori di default
     _button(at2, "pnostart_time_series").click().run()

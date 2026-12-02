@@ -49,6 +49,10 @@ oppure `python compare.py --gui`.
 - **🗂️ Per cluster.** Si sceglie un cluster e si vedono i box plot di più KPI: i consigliati, tutti quelli informativi o una selezione propria. Si possono anche togliere singole manovre.
 - **🎯 Singola manovra.** Mostra il Δ% di ogni KPI per la manovra scelta e il dettaglio di un KPI confrontato con le altre manovre dello stesso sotto-cluster.
 - **📈 Time series.** Scegli un file `.mat` della stessa manovra per ciascuna opzione (A e B). La variabile tempo è `time`; gli altri array lunghi quanto `time` sono i segnali (una matrice N×k diventa `nome[1]`…`nome[k]`). Imposti la griglia dei subplot (righe × colonne, numerati per righe) e, per ognuno, le variabili e se mostrare entrambe le opzioni o solo una. Ogni subplot ha l'asse tempo con i valori; con "Asse tempo condiviso" lo zoom vale per tutti. Con una variabile i colori sono quelli dei file; con più variabili ogni variabile ha un colore e B è tratteggiato. Legge i `.mat` v5/v7 (scipy) e v7.3 (h5py).
+- **🧮 Calcoli (nella scheda Time series).** Una definizione per riga, `nome = espressione`, calcolata su entrambi i file:
+  - statistiche `mean`, `std` (N−1, come MATLAB), `rms`, `min`, `max`, `p2p`, con intervallo di tempo facoltativo: `stdAx = std(Ax, 10, 50)` è la deviazione standard di Ax tra t = 10 e t = 50;
+  - nuovi segnali: `JerkAx = derivative(Ax)`, `integral(x)`, `lowpass(x, fc)` (Butterworth a fase zero), `movmean(x, finestra_s)`, `abs`, `sqrt`, e aritmetica `+ - * / **` (es. `Axg = Ax / 9.81`, `JerkF = derivative(lowpass(Ax, 10))`).
+  I nomi definiti compaiono tra le variabili dei subplot (ƒ) e si plottano normalmente; una statistica è una linea costante. La tabella "Valori statistici" confronta A e B. C'è anche un costruttore guidato (funzione, segnale, intervallo con cursore). I calcoli sono salvati nei preset delle time series. Nomi con caratteri speciali: `wheelspeed[1]` → `wheelspeed_1`.
 - **📋 Dati e log.** Contiene i test scartati, la classificazione e i dati appaiati.
 
 **Riga di comando** (crea un report HTML che funziona offline e un Excel in `output/`):
