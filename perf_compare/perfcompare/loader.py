@@ -17,6 +17,7 @@ from typing import BinaryIO
 import numpy as np
 import pandas as pd
 from openpyxl import load_workbook
+from openpyxl.styles import Font
 
 # colori della palette indicizzata di Excel che sono rossi (2 = FF0000, 10 = FF0000, 53/60 rossi scuri)
 _RED_INDEXED = {2, 10}
@@ -228,5 +229,5 @@ def write_mapping_template(codes: list[str], path: str | Path | BinaryIO):
         ws.column_dimensions["D"].width = 12
         note = ws.cell(1, 6, "Migliore: 'basso' se un valore più basso è meglio, 'alto' se più alto è "
                              "meglio, vuoto se non definito. Unità e Migliore sono facoltative.")
-        note.font = note.font.copy(italic=True)
+        note.font = Font(italic=True)
     return path

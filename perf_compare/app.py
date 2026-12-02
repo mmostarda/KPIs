@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE))
 
 from perfcompare import analysis as an  # noqa: E402
 from perfcompare import defaults, plots  # noqa: E402
+from perfcompare import settings_store as store  # noqa: E402
 from perfcompare.clusters import sort_key  # noqa: E402
 from perfcompare.matfiles import MatError, read_mat  # noqa: E402
 from perfcompare.loader import read_mapping, read_perftable, short_name, write_mapping_template  # noqa: E402
@@ -93,6 +94,54 @@ def file_input(key: str, title: str, default: str | None, optional: bool = False
     return None, ""
 
 
+def preset_ui(section: str, what: str, collect, apply):
+    """Salva / carica / elimina preset con nome. collect() -> dict dei valori correnti;
+    apply(values) -> messaggio (gira in un callback, prima che i widget vengano ricreati)."""
+    data = store.load_all()[section]
+    saved, start = data["presets"], data["startup"]
+    msg_key = f"pmsg_{section}"
+
+    def do_save():
+        name = st.session_state.get(f"pname_{section}", "").strip()
+        if not name:
+            st.session_state[msg_key] = ("warning", "Scrivi un nome per il preset.")
+            return
+        store.save_preset(section, name, collect())
+        st.session_state[msg_key] = ("success", f"Salvato «{name}». Verrà riapplicato quando rilanci l'app.")
+
+    def do_load(name):
+        note = apply(store.presets(section)[name])
+        store.set_startup(section, name)
+        st.session_state[msg_key] = ("success", f"Caricato «{name}» (riapplicato anche all'avvio)."
+                                     + (f" {note}" if note else ""))
+
+    def do_delete(name):
+        store.delete_preset(section, name)
+        st.session_state[msg_key] = ("info", f"Eliminato «{name}».")
+
+    def no_startup():
+        store.set_startup(section, None)
+        st.session_state[msg_key] = ("info", "All'avvio non verrà applicato nessun preset.")
+
+    title = f"💾 Salva / carica {what}" + (f" · all'avvio: {start}" if start else "")
+    with st.expander(title):
+        st.text_input("Nome del preset", key=f"pname_{section}", placeholder="es. Laterale standard")
+        st.button("Salva impostazioni correnti", on_click=do_save, key=f"psave_{section}", width="stretch")
+        if saved:
+            sel = st.selectbox("Preset salvati", list(saved), key=f"psel_{section}",
+                               index=list(saved).index(start) if start in saved else 0)
+            c1, c2 = st.columns(2)
+            c1.button("Carica", on_click=do_load, args=(sel,), key=f"pload_{section}", width="stretch")
+            c2.button("Elimina", on_click=do_delete, args=(sel,), key=f"pdel_{section}", width="stretch")
+        if start:
+            st.button("Avvio senza preset", on_click=no_startup, key=f"pnostart_{section}", width="stretch",
+                      help=f"Al prossimo avvio non riapplicare «{start}»")
+        st.caption(f"Salvati in {store.settings_path().name}, nella cartella dell'app.")
+    if msg_key in st.session_state:      # notifica visibile anche se il riquadro si richiude
+        kind, text = st.session_state.pop(msg_key)
+        st.toast(text, icon={"success": "✅", "warning": "⚠️", "info": "ℹ️"}[kind])
+
+
 # --------------------------------------------------------------------------------------------
 # Barra laterale: file, mapping, opzioni
 # --------------------------------------------------------------------------------------------
@@ -139,9 +188,12 @@ cmp_full = an.build_comparison(copy.deepcopy(ta), copy.deepcopy(tb), mapping, on
 all_codes = list(cmp_full.kpis)
 const = an.constant_kpis(cmp_full)
 no_const = [k for k in all_codes if k not in const]
-if st.session_state.get("kpi_sig") != tuple(all_codes):    # nuovi file: si riparte da "tutti tranne i costanti"
+if st.session_state.get("kpi_sig") != tuple(all_codes):
+    # primo avvio o nuovi file: il preset di avvio salvato, altrimenti "tutti tranne i costanti"
     st.session_state["kpi_sig"] = tuple(all_codes)
-    st.session_state["kpi_sel"] = no_const or all_codes
+    _start = store.startup("kpi_filter")
+    _codes = [k for k in all_codes if _start and k in set(_start[1].get("kpis", []))]
+    st.session_state["kpi_sel"] = _codes or no_const or all_codes
 
 
 def _set_sel(codes):
@@ -177,6 +229,19 @@ with st.sidebar:
     with st.expander(f"KPI inclusi: {len(st.session_state['kpi_sel'])} di {len(all_codes)}"):
         st.multiselect("KPI inclusi", all_codes, key="kpi_sel", label_visibility="collapsed",
                        format_func=lambda k: cmp_full.kpis[k].label)
+
+    def _apply_kpi_preset(values):
+        wanted = values.get("kpis", [])
+        codes = [k for k in all_codes if k in set(wanted)]
+        missing = [k for k in wanted if k not in set(all_codes)]
+        st.session_state["kpi_sel"] = codes or st.session_state["kpi_sel"]
+        return (f"KPI non presenti in questi file: {', '.join(missing)}." if missing else "") + \
+            ("" if codes else " Nessun KPI del preset è presente: filtro invariato.")
+
+    preset_ui("kpi_filter", "filtro KPI",
+              collect=lambda: {"kpis": list(st.session_state["kpi_sel"]),
+                               "nomi": [cmp_full.kpis[k].label for k in st.session_state["kpi_sel"]]},
+              apply=_apply_kpi_preset)
 
 if not st.session_state["kpi_sel"]:
     st.warning("Nessun KPI selezionato: scegline almeno uno nel filtro della barra laterale.")
@@ -361,6 +426,24 @@ with tab_m:
 
 # --------------------------------------------------------------------------------------------
 with tab_t:
+    TS_DEFAULTS = {"ts_rows": 2, "ts_cols": 1, "ts_h": 260, "ts_shared": True}
+    if "ts_started" not in st.session_state:          # primo avvio: preset di avvio salvato, se c'è
+        st.session_state["ts_started"] = True
+        _start = store.startup("time_series")
+        if _start:
+            st.session_state["ts_pending"] = _start[1]
+
+    def _ts_collect() -> dict:
+        n = int(st.session_state.get("ts_rows", 2)) * int(st.session_state.get("ts_cols", 1))
+        return {"rows": int(st.session_state.get("ts_rows", 2)), "cols": int(st.session_state.get("ts_cols", 1)),
+                "height": int(st.session_state.get("ts_h", 260)), "shared": bool(st.session_state.get("ts_shared", True)),
+                "panels": [{"vars": list(st.session_state.get(f"ts_vars_{i}", [])),
+                            "show": st.session_state.get(f"ts_show_{i}", "both")} for i in range(n)]}
+
+    def _ts_apply(values) -> str:
+        # applicato al prossimo disegno dei controlli (i widget esistono solo con un .mat caricato)
+        st.session_state["ts_pending"] = values
+        return ""
     st.markdown(f"Scegli il file **.mat** della stessa manovra per le due opzioni ({A} e {B}). "
                 "La variabile tempo è `time`; gli altri array lunghi quanto `time` sono i segnali.")
     ca, cb = st.columns(2)
@@ -395,11 +478,31 @@ with tab_t:
                 return v
             return f"{v}  (solo {loaded[next(k for k in loaded if v in names[k])].name})"
 
+        ts_note = ""
+        pend = st.session_state.pop("ts_pending", None)
+        if pend:                                         # preset da applicare prima di creare i widget
+            st.session_state["ts_rows"] = int(min(8, max(1, pend.get("rows", 2))))
+            st.session_state["ts_cols"] = int(min(4, max(1, pend.get("cols", 1))))
+            st.session_state["ts_h"] = int(min(500, max(150, pend.get("height", 260))))
+            st.session_state["ts_shared"] = bool(pend.get("shared", True))
+            lost = []
+            for i, p in enumerate(pend.get("panels", [])):
+                st.session_state[f"ts_vars_{i}"] = [v for v in p.get("vars", []) if v in allv]
+                lost += [v for v in p.get("vars", []) if v not in allv]
+                st.session_state[f"ts_show_{i}"] = p.get("show", "both") if p.get("show") in ("both", "A", "B") \
+                    else "both"
+            if lost:
+                ts_note = "Variabili del preset non presenti in questi .mat: " + ", ".join(dict.fromkeys(lost))
+        for k, v in TS_DEFAULTS.items():
+            st.session_state.setdefault(k, v)
+        preset_ui("time_series", "impostazioni del grafico", collect=_ts_collect, apply=_ts_apply)
+        if ts_note:
+            st.warning(ts_note)
         o1, o2, o3, o4 = st.columns([1, 1, 1.4, 1.4])
-        n_rows = int(o1.number_input("Righe", 1, 8, 2, key="ts_rows"))
-        n_cols = int(o2.number_input("Colonne", 1, 4, 1, key="ts_cols"))
-        h_pan = o3.slider("Altezza di ogni subplot (px)", 150, 500, 260, step=10, key="ts_h")
-        shared = o4.checkbox("Asse tempo condiviso (zoom insieme)", value=True, key="ts_shared")
+        n_rows = int(o1.number_input("Righe", 1, 8, key="ts_rows"))
+        n_cols = int(o2.number_input("Colonne", 1, 4, key="ts_cols"))
+        h_pan = o3.slider("Altezza di ogni subplot (px)", 150, 500, step=10, key="ts_h")
+        shared = o4.checkbox("Asse tempo condiviso (zoom insieme)", key="ts_shared")
         show_opts = {"both": f"Entrambi ({A} e {B})", "A": f"Solo {A}", "B": f"Solo {B}"}
         panels = []
         st.caption(f"Griglia {n_rows} × {n_cols}: i subplot sono numerati per righe "
