@@ -95,7 +95,8 @@ def file_input(key: str, title: str, default: str | None, optional: bool = False
     return None, ""
 
 
-def preset_ui(section: str, what: str, collect, apply):
+def preset_ui(section: str, what: str, collect, apply, describe=None, can_save: bool = True,
+              save_hint: str = ""):
     """Salva / carica / elimina preset con nome. collect() -> dict dei valori correnti;
     apply(values) -> messaggio (gira in un callback, prima che i widget vengano ricreati)."""
     data = store.load_all()[section]
@@ -127,13 +128,18 @@ def preset_ui(section: str, what: str, collect, apply):
     title = f"💾 Salva / carica {what}" + (f" · all'avvio: {start}" if start else "")
     with st.expander(title):
         st.text_input("Nome del preset", key=f"pname_{section}", placeholder="es. Laterale standard")
-        st.button("Salva impostazioni correnti", on_click=do_save, key=f"psave_{section}", width="stretch")
+        st.button("Salva impostazioni correnti", on_click=do_save, key=f"psave_{section}", width="stretch",
+                  disabled=not can_save, help=save_hint or None)
         if saved:
-            sel = st.selectbox("Preset salvati", list(saved), key=f"psel_{section}",
+            sel = st.selectbox(f"Preset salvati ({len(saved)})", list(saved), key=f"psel_{section}",
                                index=list(saved).index(start) if start in saved else 0)
+            if describe:
+                st.caption(describe(saved[sel]))
             c1, c2 = st.columns(2)
             c1.button("Carica", on_click=do_load, args=(sel,), key=f"pload_{section}", width="stretch")
             c2.button("Elimina", on_click=do_delete, args=(sel,), key=f"pdel_{section}", width="stretch")
+        else:
+            st.caption("Nessun preset salvato finora.")
         if start:
             st.button("Avvio senza preset", on_click=no_startup, key=f"pnostart_{section}", width="stretch",
                       help=f"Al prossimo avvio non riapplicare «{start}»")
@@ -239,7 +245,11 @@ with st.sidebar:
         return (f"KPI non presenti in questi file: {', '.join(missing)}." if missing else "") + \
             ("" if codes else " Nessun KPI del preset è presente: filtro invariato.")
 
-    preset_ui("kpi_filter", "filtro KPI",
+    def _kpi_describe(v):
+        names = v.get("nomi") or v.get("kpis", [])
+        return f"{len(v.get('kpis', []))} KPI: " + ", ".join(names[:12]) + (" …" if len(names) > 12 else "")
+
+    preset_ui("kpi_filter", "filtro KPI", describe=_kpi_describe,
               collect=lambda: {"kpis": list(st.session_state["kpi_sel"]),
                                "nomi": [cmp_full.kpis[k].label for k in st.session_state["kpi_sel"]]},
               apply=_apply_kpi_preset)
@@ -440,7 +450,18 @@ with tab_t:
                 "height": int(st.session_state.get("ts_h", 260)), "shared": bool(st.session_state.get("ts_shared", True)),
                 "panels": [{"vars": list(st.session_state.get(f"ts_vars_{i}", [])),
                             "show": st.session_state.get(f"ts_show_{i}", "both")} for i in range(n)],
-                "calc": st.session_state.get("ts_calc", "")}
+                "calc": st.session_state.get("ts_calc", st.session_state.get("ts_calc_saved", ""))}
+
+    def _ts_describe(v) -> str:
+        pans = v.get("panels", [])
+        show = {"both": "entrambi", "A": f"solo {A}", "B": f"solo {B}"}
+        parts = [f"Griglia {v.get('rows', '?')} × {v.get('cols', '?')}"]
+        parts += [f"{i + 1}: {', '.join(p.get('vars', [])) or '—'} ({show.get(p.get('show'), '')})"
+                  for i, p in enumerate(pans)]
+        n_calc = len([ln for ln in v.get("calc", "").splitlines() if ln.split("#")[0].strip()])
+        if n_calc:
+            parts.append(f"{n_calc} calcoli")
+        return " · ".join(parts)
 
     def _ts_apply(values) -> str:
         # applicato al prossimo disegno dei controlli (i widget esistono solo con un .mat caricato)
@@ -467,6 +488,11 @@ with tab_t:
                 except MatError as e:
                     st.error(str(e))
     loaded = {k: m for k, m in mats.items() if m is not None}
+    # sempre visibile: i preset si possono caricare anche prima di aprire i .mat (vengono applicati appena
+    # carichi un file); per salvare serve un .mat aperto, perché i controlli del grafico esistono solo allora
+    preset_ui("time_series", "impostazioni del grafico e calcoli", collect=_ts_collect, apply=_ts_apply,
+              describe=_ts_describe, can_save=bool(loaded),
+              save_hint="" if loaded else "Carica almeno un .mat per impostare e salvare il grafico")
     if not loaded:
         st.info("Carica almeno un file .mat.")
     else:
@@ -477,7 +503,6 @@ with tab_t:
         st.session_state.setdefault("ts_calc", st.session_state.get("ts_calc_saved", ""))
         for k, v in TS_DEFAULTS.items():
             st.session_state.setdefault(k, v)
-        preset_ui("time_series", "impostazioni del grafico e calcoli", collect=_ts_collect, apply=_ts_apply)
 
         # ---------------- Calcoli: statistiche e nuovi segnali ----------------
         base_names = sorted(set().union(*(m.signals for m in loaded.values())), key=str.lower)
