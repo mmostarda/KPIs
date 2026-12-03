@@ -303,9 +303,9 @@ def timeseries(mats: dict[str, object], panels: list[dict], shared_x: bool = Tru
                 if var not in m.signals:
                     missing.append(f"{var} ({m.name})")
                     continue
-                y, x = m.signals[var], m.time
+                y, x = m.signals[var], m.t_of(var)        # ogni segnale con il suo tempo
                 if len(y) > 2 and np.all(y == y[0]):       # costante (es. statistica): bastano 2 punti
-                    x, y = np.array([m.time[0], m.time[-1]]), np.array([y[0], y[0]])
+                    x, y = np.array([x[0], x[-1]]), np.array([y[0], y[0]])
                 if len(p["vars"]) == 1:
                     color, dash = COLORS[0 if k == "A" else 1], "solid"
                 else:

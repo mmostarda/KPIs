@@ -468,7 +468,9 @@ with tab_t:
         st.session_state["ts_pending"] = values
         return ""
     st.markdown(f"Scegli il file **.mat** della stessa manovra per le due opzioni ({A} e {B}). "
-                "La variabile tempo è `time`; gli altri array lunghi quanto `time` sono i segnali.")
+                "Segnali letti: array con il tempo nella variabile `time`, struct con tempo proprio "
+                "(`X.time` + `X.signals.values`, formato Simulink, oppure `X.time` + `X.values`) e struct "
+                "di array (`veh.Ax`, …). Ogni segnale usa il suo tempo.")
     ca, cb = st.columns(2)
     mats: dict[str, object] = {"A": None, "B": None}
     for col, k, lab in ((ca, "A", A), (cb, "B", B)):
@@ -479,8 +481,17 @@ with tab_t:
                 try:
                     m = load_mat(data, label, lab)
                     mats[k] = m
-                    st.caption(f"{len(m.signals)} segnali · {len(m.time)} campioni · "
-                               f"t = {m.time[0]:.4g} … {m.time[-1]:.4g}")
+                    lo, hi = m.t_range
+                    nb = m.n_time_bases
+                    st.caption(f"{len(m.signals)} segnali · "
+                               + (f"{len(m.time)} campioni" if nb == 1 else
+                                  f"{nb} basi tempo diverse ({len(m.times)} segnali non sul tempo principale)")
+                               + f" · t = {lo:.4g} … {hi:.4g}")
+                    with st.expander(f"Segnali letti ({len(m.signals)})"):
+                        st.dataframe([{"segnale": v, "campioni": len(m.t_of(v)),
+                                       "t inizio": float(m.t_of(v)[0]), "t fine": float(m.t_of(v)[-1]),
+                                       "tempo": "principale" if v not in m.times else "proprio"}
+                                      for v in m.signals], hide_index=True, width="stretch")
                     if m.skipped:
                         with st.expander(f"{len(m.skipped)} variabili non plottabili"):
                             st.dataframe([{"variabile": v, "motivo": r} for v, r in m.skipped.items()],
@@ -506,8 +517,8 @@ with tab_t:
 
         # ---------------- Calcoli: statistiche e nuovi segnali ----------------
         base_names = sorted(set().union(*(m.signals for m in loaded.values())), key=str.lower)
-        t_lo = float(min(m.time[0] for m in loaded.values()))
-        t_hi = float(max(m.time[-1] for m in loaded.values()))
+        t_lo = float(min(m.t_range[0] for m in loaded.values()))
+        t_hi = float(max(m.t_range[1] for m in loaded.values()))
         CALC_FUNCS = {"std": "deviazione standard", "mean": "media", "rms": "RMS", "min": "minimo",
                       "max": "massimo", "p2p": "picco-picco", "derivative": "derivata", "integral": "integrale",
                       "lowpass": "filtro passa-basso", "movmean": "media mobile"}
@@ -571,6 +582,13 @@ with tab_t:
             for (ln, msg), who in sorted(errs.items()):
                 src = "" if len(who) == len(loaded) else f" ({', '.join(who)})"
                 st.error(f"Riga {ln}{src}: {msg}")
+            notes: dict[tuple[int, str], list[str]] = {}
+            for k, r in results.items():
+                for ln, msg in r.notes.items():
+                    notes.setdefault((ln, msg), []).append(loaded[k].name)
+            for (ln, msg), who in sorted(notes.items()):
+                src = "" if len(who) == len(loaded) else f" ({', '.join(who)})"
+                st.info(f"Riga {ln}{src}: {msg}")
             stat_rows = []
             for d in defs:
                 vals = {k: r.stats.get(d.name) for k, r in results.items()}

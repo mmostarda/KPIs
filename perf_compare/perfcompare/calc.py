@@ -268,48 +268,84 @@ class CalcResult:
     signals: dict[str, np.ndarray] = field(default_factory=dict)   # nuovi segnali (le statistiche come costanti)
     stats: dict[str, float] = field(default_factory=dict)          # solo i risultati numerici
     errors: dict[int, str] = field(default_factory=dict)           # riga -> messaggio
+    times: dict[str, np.ndarray] = field(default_factory=dict)     # tempo dei segnali non sul tempo principale
+    notes: dict[int, str] = field(default_factory=dict)            # riga -> avviso (es. ricampionamento)
+
+
+def _names_in(tree, known) -> list[str]:
+    """Nomi di segnali usati nell'espressione, nell'ordine in cui compaiono."""
+    found = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id in known]
+    return list(dict.fromkeys(n.id for n in sorted(found, key=lambda n: n.col_offset)))
+
+
+def _same_t(a, b) -> bool:
+    return a is b or (a.shape == b.shape and np.allclose(a, b))
 
 
 def evaluate(defs: list[Definition], m: MatSignals) -> CalcResult:
-    t = m.time
+    """Valuta le definizioni sul file `m`.
+
+    Ogni segnale ha il suo tempo. Una riga è calcolata sul tempo del primo segnale che usa; se usa segnali
+    con tempi diversi, gli altri vengono interpolati (lineare) su quel tempo, con un avviso.
+    """
+    main = m.time
     env: dict[str, object] = dict(CONSTANTS)
-    env["time"] = t
+    tenv: dict[str, np.ndarray] = {}                 # nome -> tempo, solo per i segnali (array)
     for k, v in m.signals.items():
-        env[k] = v
-        env.setdefault(ident(k), v)
+        for nm in (k, ident(k)):
+            if nm not in env:
+                env[nm] = v
+                tenv[nm] = m.t_of(k)
     res = CalcResult()
     for d in defs:
         if d.error:
             res.errors[d.line] = d.error
             continue
+        used = _names_in(d.tree, tenv)
+        t = tenv[used[0]] if used else main
+        local = dict(env)
+        local["time"] = t
+        other = [u for u in used if not _same_t(tenv[u], t)]
+        for u in other:
+            local[u] = np.interp(t, tenv[u], env[u], left=np.nan, right=np.nan)
+        if other:
+            res.notes[d.line] = (f"{', '.join(other)} ha un tempo diverso da {used[0]}: interpolato sul tempo di "
+                                 f"{used[0]}")
         try:
-            v = _eval(d.tree, env, t)
+            v = _eval(d.tree, local, t)
         except CalcError as e:
             res.errors[d.line] = str(e)
             continue
         if isinstance(v, np.ndarray):
             if v.shape != t.shape:
-                res.errors[d.line] = "il risultato non ha la stessa lunghezza di time"
+                res.errors[d.line] = "il risultato non ha la stessa lunghezza del tempo"
                 continue
             res.signals[d.name] = v.astype(float)
+            if not _same_t(t, main):
+                res.times[d.name] = t
+            tenv[d.name] = t
         else:
             res.stats[d.name] = float(v)
-            res.signals[d.name] = np.full(len(t), float(v))
+            res.signals[d.name] = np.full(len(main), float(v))
+            tenv.pop(d.name, None)
         env[d.name] = v
     return res
 
 
 def with_derived(m: MatSignals, res: CalcResult) -> MatSignals:
     """Copia del file con i segnali calcolati aggiunti (quelli calcolati vincono sui nomi uguali)."""
+    times = {k: t for k, t in m.times.items() if k not in res.signals}
     return MatSignals(name=m.name, source=m.source, time=m.time, signals={**m.signals, **res.signals},
-                      skipped=m.skipped)
+                      skipped=m.skipped, times={**times, **res.times})
 
 
 def help_text() -> str:
     lines = [f"- `{d}`" for _, d in FUNCTIONS.values()]
     return ("Una definizione per riga, `nome = espressione`, es. `stdAx = std(Ax, 10, 50)` oppure "
             "`JerkAx = derivative(Ax)`. Operazioni: `+ - * / **` e parentesi; si possono usare `time`, `pi` "
-            "e i nomi definiti nelle righe sopra. `t1, t2` sono istanti di tempo (stessa unità di `time`); "
+            "e i nomi definiti nelle righe sopra. "
+            "Ogni riga usa il tempo del primo segnale che compare; segnali con tempi diversi vengono interpolati. "
+            "`t1, t2` sono istanti di tempo (stessa unità di `time`); "
             "senza, il calcolo usa tutto il segnale. Le statistiche diventano segnali costanti, plottabili. "
             "Nomi con caratteri speciali: `wheelspeed[1]` → `wheelspeed_1`. Commenti con `#`.\n\n"
             + "\n".join(lines))
