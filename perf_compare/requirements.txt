@@ -8,5 +8,5 @@ streamlit>=1.50
 scipy>=1.10
 h5py>=3.8
 # oggetti MATLAB nei .mat (timeseries, Simulink Dataset, table/timetable): facoltativa ma consigliata.
-# Senza, quegli oggetti compaiono tra le variabili non plottabili (in alternativa: tools/timeseries_to_struct.m)
+# Senza, quegli oggetti compaiono tra le variabili non plottabili (in alternativa: tools/converti_timeseries.m)
 mat-io>=1.0

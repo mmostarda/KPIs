@@ -205,3 +205,4 @@ def test_timeseries_without_matio(monkeypatch, tmp_path):
     p.write_bytes(b"x" * 200)
     m = read_mat(p)
     assert list(m.signals) == ["vx"] and "mat-io" in m.skipped["ts"]
+

@@ -63,7 +63,7 @@ oppure `python compare.py --gui`.
   - **struct con tempo proprio**: `Ax.time` + `Ax.signals.values` (formato Simulink "Structure with time") diventa il segnale `Ax`. Se `signals` contiene più segnali, i nomi sono `Ax.<label>` oppure `Ax(1)`, `Ax(2)`… Vale anche `Ax.time` + `Ax.values`;
   - **struct di array** (`veh.Ax`, `veh.Ay`…): ogni campo è un segnale, con il `time` della struct o, se manca, quello del file.
 
-  Ogni segnale usa il suo tempo, anche se le frequenze di campionamento sono diverse. "Segnali letti" elenca i segnali con campioni e intervallo di tempo. Gli **oggetti MATLAB** (`timeseries`, Simulink `Dataset`, `table`/`timetable`) si leggono con la libreria `mat-io` (`pip install mat-io`, è in `requirements.txt`): un timeseries `X` diventa il segnale `X` con il suo tempo (anche a passo costante, da `TimeInfo`); i timeseries dentro struct e Dataset diventano `nome.campo`. Senza `mat-io` restano tra le "variabili non plottabili". Se un oggetto non viene letto, `tools/timeseries_to_struct.m` lo converte da MATLAB in struct (`timeseries_to_struct('manovra.mat')` crea `manovra_struct.mat`). Imposti la griglia dei subplot (righe × colonne, numerati per righe) e, per ognuno, le variabili e se mostrare entrambe le opzioni o solo una. Ogni subplot ha l'asse tempo con i valori; con "Asse tempo condiviso" lo zoom vale per tutti. Con una variabile i colori sono quelli dei file; con più variabili ogni variabile ha un colore e B è tratteggiato. Legge i `.mat` v5/v7 (scipy) e v7.3 (h5py).
+  Ogni segnale usa il suo tempo, anche se le frequenze di campionamento sono diverse. "Segnali letti" elenca i segnali con campioni e intervallo di tempo. Gli **oggetti MATLAB** (`timeseries`, Simulink `Dataset`, `table`/`timetable`) si leggono con la libreria `mat-io` (`pip install mat-io`, è in `requirements.txt`): un timeseries `X` diventa il segnale `X` con il suo tempo (anche a passo costante, da `TimeInfo`); i timeseries dentro struct e Dataset diventano `nome.campo`. Senza `mat-io` restano tra le "variabili non plottabili". In alternativa, senza `mat-io`, converti i timeseries una volta sola con lo script MATLAB `tools/converti_timeseries.m` (vedi sotto). Imposti la griglia dei subplot (righe × colonne, numerati per righe) e, per ognuno, le variabili e se mostrare entrambe le opzioni o solo una. Ogni subplot ha l'asse tempo con i valori; con "Asse tempo condiviso" lo zoom vale per tutti. Con una variabile i colori sono quelli dei file; con più variabili ogni variabile ha un colore e B è tratteggiato. Legge i `.mat` v5/v7 (scipy) e v7.3 (h5py).
 - **🧮 Calcoli (nella scheda Time series).** Una definizione per riga, `nome = espressione`, calcolata su entrambi i file:
   - statistiche `mean`, `std` (N−1, come MATLAB), `rms`, `min`, `max`, `p2p`, con intervallo di tempo facoltativo: `stdAx = std(Ax, 10, 50)` è la deviazione standard di Ax tra t = 10 e t = 50;
   - nuovi segnali: `JerkAx = derivative(Ax)`, `integral(x)`, `lowpass(x, fc)` (Butterworth a fase zero), `movmean(x, finestra_s)`, `abs`, `sqrt`, e aritmetica `+ - * / **` (es. `Axg = Ax / 9.81`, `JerkF = derivative(lowpass(Ax, 10))`).
@@ -79,6 +79,21 @@ python compare.py --kpi "D,I,accel"                rem solo i KPI indicati
 ```
 
 Se non si indicano file e quelli in `perfcompare/defaults.py` non esistono, si apre la finestra di scelta file.
+
+## Convertire i timeseries in array (MATLAB, una volta sola)
+
+`tools/converti_timeseries.m` prepara i `.mat` in modo che il tool li legga senza `mat-io`:
+
+```matlab
+addpath('...\perf_compare\tools')
+converti_timeseries          % chiede la cartella, es. BL18_1_NN_mu02
+```
+
+- Cerca tutti i `.mat` nella cartella scelta e in tutte le sottocartelle, come la scheda Time series.
+- All'avvio chiede se **sovrascrivere** i file o salvare una **copia `<nome>_array.mat`** accanto all'originale. Con la copia, in "File .mat da unire" togli i file originali per non avere segnali doppi.
+- Ogni timeseries `X` diventa l'array `X` (N×k, una colonna per canale), anche dentro struct, cell o Simulink Dataset. Il suo tempo non viene salvato: si usa la variabile `time` già presente nel `.mat`, a cui i timeseries sono allineati. Le altre variabili restano invariate.
+- I file senza timeseries non vengono riscritti. Ogni file viene salvato prima in un file temporaneo, così un errore non rovina l'originale. Alla fine compare un riepilogo, con gli eventuali errori.
+- Va lanciato una volta per cartella: per NN e per SS.
 
 ## Mapping dei KPI
 
