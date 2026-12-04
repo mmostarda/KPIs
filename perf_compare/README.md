@@ -94,6 +94,11 @@ converti_timeseries          % chiede la cartella, es. BL18_1_NN_mu02
 - Ogni timeseries `X` diventa l'array `X` (N×k, una colonna per canale), anche dentro struct, cell o Simulink Dataset. Il suo tempo non viene salvato: si usa la variabile `time` già presente nel `.mat`, a cui i timeseries sono allineati. Le altre variabili restano invariate.
 - I file senza timeseries non vengono riscritti. Ogni file viene salvato prima in un file temporaneo, così un errore non rovina l'originale. Alla fine compare un riepilogo, con gli eventuali errori.
 - Va lanciato una volta per cartella: per NN e per SS.
+- Se hai scelto la copia, **`tools/rinomina_array.m`** mette le copie al posto degli originali, nella cartella indicata e in tutte le sottocartelle (`rinomina_array` chiede la cartella; oppure `rinomina_array('C:\\...\\BL18_1_NN_mu02')`):
+  1. `<nome>_Sensify.mat` diventa `<nome>_Sensify_timeseries.mat` (l'originale resta, con un altro nome);
+  2. `<nome>_array.mat` diventa `<nome>.mat`. Se quel nome è già occupato (es. dal file principale), il file presente diventa prima `<nome>_timeseries.mat`.
+
+  Nessun file viene sovrascritto. Prima di rinominare mostra l'elenco nella Command Window e chiede conferma. Nel tool, in "File .mat da unire", lascia «principale» e «Sensify» e togli quelli `_timeseries`.
 
 ## Mapping dei KPI
 
