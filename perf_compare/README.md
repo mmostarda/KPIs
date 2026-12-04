@@ -48,7 +48,15 @@ oppure `python compare.py --gui`.
 - **📦 Per KPI.** Si sceglie un KPI e si vedono i box plot di tutti i cluster. I KPI sono ordinati dal più rappresentativo, ⭐ indica i consigliati e c'è un campo di ricerca. Sono preselezionati solo i cluster in cui quel KPI varia.
 - **🗂️ Per cluster.** Si sceglie un cluster e si vedono i box plot di più KPI: i consigliati, tutti quelli informativi o una selezione propria. Si possono anche togliere singole manovre.
 - **🎯 Singola manovra.** Mostra il Δ% di ogni KPI per la manovra scelta e il dettaglio di un KPI confrontato con le altre manovre dello stesso sotto-cluster.
-- **📈 Time series.** Scegli un file `.mat` della stessa manovra per ciascuna opzione (A e B). Nello stesso file possono convivere:
+- **📈 Time series.** In "Sorgente dei segnali" scegli tra:
+  - **📁 Cartelle delle manovre.** Indica le due cartelle con i log (es. `BL18_1_NN_mu02` e `BL18_1_SS_mu02`), con il percorso o con "Sfoglia…". In ogni cartella c'è una sottocartella per manovra con il file `<manovra>_Sensify.mat`; gli altri file (`.mat` completo, `.rep`, `.res`…) vengono ignorati.
+    - Le manovre delle due cartelle sono appaiate per nome. Si filtrano per tipologia (cluster o sotto-cluster) e si scorrono con ◀ ▶.
+    - Il grafico e i calcoli restano gli stessi quando cambi manovra. Un segnale assente in una manovra torna da solo nelle manovre che lo hanno.
+    - "Crea report HTML" produce un unico file con il grafico di tutte le manovre filtrate, impostazioni e calcoli correnti compresi.
+    - Le cartelle e la sorgente scelta vengono riproposte al riavvio. Le etichette A e B sono quelle della barra laterale.
+  - **📄 Due file .mat**, uno per opzione.
+
+  Nello stesso file `.mat` possono convivere:
   - **array** con il tempo nella variabile `time` (una matrice N×k diventa `nome[1]`…`nome[k]`);
   - **struct con tempo proprio**: `Ax.time` + `Ax.signals.values` (formato Simulink "Structure with time") diventa il segnale `Ax`. Se `signals` contiene più segnali, i nomi sono `Ax.<label>` oppure `Ax(1)`, `Ax(2)`… Vale anche `Ax.time` + `Ax.values`;
   - **struct di array** (`veh.Ax`, `veh.Ay`…): ogni campo è un segnale, con il `time` della struct o, se manca, quello del file.

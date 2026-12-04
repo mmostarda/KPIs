@@ -158,3 +158,34 @@ def write_outputs(cmp: an.Comparison, out_dir: str | Path, level: str = "cluster
     html_path.write_text(build_html(cmp, level), encoding="utf-8")
     xlsx_path.write_bytes(to_excel_bytes(cmp, level))
     return {"html": html_path, "xlsx": xlsx_path}
+
+
+def timeseries_report(sections: list[dict], a: str, b: str, sources: tuple[str, str], settings: str = "") -> str:
+    """Report HTML con un grafico di confronto per manovra.
+
+    sections: [{"maneuver", "cluster", "fig" (o None), "notes": [str]}]; funziona offline (plotly incluso una volta).
+    """
+    clusters: dict[str, list[dict]] = {}
+    for s in sections:
+        clusters.setdefault(s["cluster"], []).append(s)
+    nav = "".join(f"<li><b>{html.escape(c)}</b>: " + ", ".join(
+        f"<a href='#m{i}'>{html.escape(s['maneuver'])}</a>" for i, s in enumerate(sections) if s["cluster"] == c)
+        + "</li>" for c in clusters)
+    parts = [f"<!doctype html><html lang='it'><head><meta charset='utf-8'>"
+             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
+             f"<title>Time series {html.escape(a)} vs {html.escape(b)}</title><style>{_CSS}</style></head><body><main>",
+             f"<h1>Time series: {html.escape(a)} vs {html.escape(b)}</h1>",
+             f"<p class='muted'>{html.escape(a)}: {html.escape(sources[0])}<br>{html.escape(b)}: "
+             f"{html.escape(sources[1])}" + (f"<br>{html.escape(settings)}" if settings else "") + "</p>",
+             f"<div class='card'><ul>{nav}</ul></div>"]
+    first = True
+    for i, s in enumerate(sections):
+        parts.append(f"<h2 id='m{i}'>{html.escape(s['maneuver'])} <span class='muted'>· "
+                     f"{html.escape(s['cluster'])}</span></h2>")
+        for n in s.get("notes", []):
+            parts.append(f"<p class='muted'>{html.escape(n)}</p>")
+        if s.get("fig") is not None:
+            parts.append(_fig(s["fig"], first=first))
+            first = False
+    parts.append("</main></body></html>")
+    return "".join(parts)

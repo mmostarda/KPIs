@@ -3,7 +3,8 @@
 Struttura del file:
     {
       "time_series": {"presets": {"nome": {...}}, "startup": "nome" | null},
-      "kpi_filter":  {"presets": {"nome": {"kpis": [...]}}, "startup": "nome" | null}
+      "kpi_filter":  {"presets": {"nome": {"kpis": [...]}}, "startup": "nome" | null},
+      "last":        {"dir_A": "...", "dir_B": "...", "ts_src": "dir"}
     }
 "startup" è il preset riapplicato quando si rilancia l'app: l'ultimo salvato o caricato.
 """
@@ -33,6 +34,8 @@ def load_all(path: Path | None = None) -> dict:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}     # file illeggibile: si riparte da vuoto (verrà riscritto al prossimo salvataggio)
+    if not isinstance(data.get("last"), dict):
+        data["last"] = {}                 # ultimi valori usati (es. cartelle delle manovre)
     for s in SECTIONS:
         sec = data.setdefault(s, {})
         if not isinstance(sec.get("presets"), dict):
@@ -79,3 +82,15 @@ def delete_preset(section: str, name: str, path: Path | None = None) -> None:
     if data[section]["startup"] == name:
         data[section]["startup"] = None
     _write(data, path)
+
+
+def last(key: str, default=None, path: Path | None = None):
+    """Ultimo valore usato per `key` (es. la cartella delle manovre A), riproposto al riavvio."""
+    return load_all(path)["last"].get(key, default)
+
+
+def set_last(key: str, value, path: Path | None = None) -> None:
+    data = load_all(path)
+    if data["last"].get(key) != value:
+        data["last"][key] = value
+        _write(data, path)

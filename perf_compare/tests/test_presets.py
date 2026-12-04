@@ -28,6 +28,7 @@ def env(tmp_path, monkeypatch):
 def _start(mats=None):
     at = AppTest.from_file(APP, default_timeout=90).run()
     if mats:
+        at.radio(key="ts_src").set_value("file").run()
         at.text_input(key="mat_A").set_value(str(mats["A"])).run()
         at.text_input(key="mat_B").set_value(str(mats["B"])).run()
     assert not at.exception

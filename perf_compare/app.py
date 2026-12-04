@@ -17,12 +17,12 @@ sys.path.insert(0, str(HERE))
 
 from perfcompare import analysis as an  # noqa: E402
 from perfcompare import defaults, plots  # noqa: E402
-from perfcompare import calc  # noqa: E402
+from perfcompare import calc, folders  # noqa: E402
 from perfcompare import settings_store as store  # noqa: E402
 from perfcompare.clusters import sort_key  # noqa: E402
 from perfcompare.matfiles import MatError, read_mat  # noqa: E402
 from perfcompare.loader import read_mapping, read_perftable, short_name, write_mapping_template  # noqa: E402
-from perfcompare.report import build_html, to_excel_bytes  # noqa: E402
+from perfcompare.report import build_html, timeseries_report, to_excel_bytes  # noqa: E402
 
 st.set_page_config(page_title="Confronto PerfTable", page_icon="📦", layout="wide")
 PLOT_CFG = {"displaylogo": False, "toImageButtonOptions": {"format": "png", "scale": 2}}
@@ -49,12 +49,24 @@ def load_mat(data: bytes, label: str, name: str):
     return read_mat(data, name=name, source_label=label)
 
 
+@st.cache_data(show_spinner="Lettura .mat…", max_entries=16)
+def load_mat_path(path: str, mtime: float, name: str):
+    """.mat da percorso (cartelle manovre); mtime nella chiave: si rilegge se il file cambia."""
+    return read_mat(path, name=name)
+
+
+@st.cache_data(show_spinner="Ricerca dei file _Sensify.mat…", ttl=60)
+def scan_folder(path: str):
+    return folders.scan(path)
+
+
 EXCEL_DIALOG = [("Excel", "*.xlsx *.xlsm"), ("CSV", "*.csv")]
 MAT_DIALOG = [("MATLAB", "*.mat"), ("Tutti i file", "*.*")]
 
 
-def _browse(key: str, title: str, filetypes=EXCEL_DIALOG):
-    """Pulsante 'Sfoglia…' con la finestra di Windows (solo se tkinter è disponibile)."""
+def _browse(key: str, title: str, filetypes=EXCEL_DIALOG, folder: bool = False):
+    """Pulsante 'Sfoglia…' con la finestra di Windows (solo se tkinter è disponibile).
+    folder=True: scelta di una cartella."""
     try:
         import tkinter as tk
         from tkinter import filedialog
@@ -65,7 +77,10 @@ def _browse(key: str, title: str, filetypes=EXCEL_DIALOG):
         root = tk.Tk()
         root.withdraw()
         root.attributes("-topmost", True)
-        p = filedialog.askopenfilename(title=title, filetypes=filetypes)
+        if folder:
+            p = filedialog.askdirectory(title=title, initialdir=st.session_state.get(key) or None)
+        else:
+            p = filedialog.askopenfilename(title=title, filetypes=filetypes)
         root.destroy()
         if p:
             st.session_state[key] = p
@@ -467,37 +482,130 @@ with tab_t:
         # applicato al prossimo disegno dei controlli (i widget esistono solo con un .mat caricato)
         st.session_state["ts_pending"] = values
         return ""
-    st.markdown(f"Scegli il file **.mat** della stessa manovra per le due opzioni ({A} e {B}). "
-                "Segnali letti: array con il tempo nella variabile `time`, struct con tempo proprio "
-                "(`X.time` + `X.signals.values`, formato Simulink, oppure `X.time` + `X.values`) e struct "
-                "di array (`veh.Ax`, …). Ogni segnale usa il suo tempo.")
-    ca, cb = st.columns(2)
+    def _mat_info(m):
+        lo, hi = m.t_range
+        nb = m.n_time_bases
+        st.caption(f"{m.name}: {len(m.signals)} segnali · "
+                   + (f"{len(m.time)} campioni" if nb == 1 else
+                      f"{nb} basi tempo diverse ({len(m.times)} segnali non sul tempo principale)")
+                   + f" · t = {lo:.4g} … {hi:.4g}")
+        with st.expander(f"Segnali letti ({len(m.signals)})"):
+            st.dataframe([{"segnale": v, "campioni": len(m.t_of(v)),
+                           "t inizio": float(m.t_of(v)[0]), "t fine": float(m.t_of(v)[-1]),
+                           "tempo": "principale" if v not in m.times else "proprio"}
+                          for v in m.signals], hide_index=True, width="stretch")
+        if m.skipped:
+            with st.expander(f"{len(m.skipped)} variabili non plottabili"):
+                st.dataframe([{"variabile": v, "motivo": r} for v, r in m.skipped.items()],
+                             hide_index=True, width="stretch")
+
+    SRC_OPTS = {"dir": "📁 Cartelle delle manovre (*_Sensify.mat)", "file": "📄 Due file .mat"}
+    if st.session_state.get("ts_src") not in SRC_OPTS:
+        st.session_state["ts_src"] = store.last("ts_src", "dir") if store.last("ts_src") in SRC_OPTS else "dir"
+    ts_src = st.radio("Sorgente dei segnali", list(SRC_OPTS), format_func=SRC_OPTS.get, key="ts_src",
+                      horizontal=True, on_change=lambda: store.set_last("ts_src", st.session_state["ts_src"]))
+    st.caption("Segnali letti dai .mat: array con il tempo nella variabile `time`, struct con tempo proprio "
+               "(`X.time` + `X.signals.values`, formato Simulink, oppure `X.time` + `X.values`) e struct "
+               "di array (`veh.Ax`, …). Ogni segnale usa il suo tempo.")
     mats: dict[str, object] = {"A": None, "B": None}
-    for col, k, lab in ((ca, "A", A), (cb, "B", B)):
-        with col:
-            data, label = file_input(f"mat_{k}", f"File .mat {lab}", None, optional=True, types=["mat"],
-                                     dialog=MAT_DIALOG)
-            if data is not None:
-                try:
-                    m = load_mat(data, label, lab)
-                    mats[k] = m
-                    lo, hi = m.t_range
-                    nb = m.n_time_bases
-                    st.caption(f"{len(m.signals)} segnali · "
-                               + (f"{len(m.time)} campioni" if nb == 1 else
-                                  f"{nb} basi tempo diverse ({len(m.times)} segnali non sul tempo principale)")
-                               + f" · t = {lo:.4g} … {hi:.4g}")
-                    with st.expander(f"Segnali letti ({len(m.signals)})"):
-                        st.dataframe([{"segnale": v, "campioni": len(m.t_of(v)),
-                                       "t inizio": float(m.t_of(v)[0]), "t fine": float(m.t_of(v)[-1]),
-                                       "tempo": "principale" if v not in m.times else "proprio"}
-                                      for v in m.signals], hide_index=True, width="stretch")
-                    if m.skipped:
-                        with st.expander(f"{len(m.skipped)} variabili non plottabili"):
-                            st.dataframe([{"variabile": v, "motivo": r} for v, r in m.skipped.items()],
-                                         hide_index=True, width="stretch")
-                except MatError as e:
-                    st.error(str(e))
+    man_rows: list[dict] = []          # manovre da cartella (per il report di tutte le manovre)
+    man_sel = ""
+    if ts_src == "file":
+        st.markdown(f"Scegli il file **.mat** della stessa manovra per le due opzioni ({A} e {B}).")
+        ca, cb = st.columns(2)
+        for col, k, lab in ((ca, "A", A), (cb, "B", B)):
+            with col:
+                data, label = file_input(f"mat_{k}", f"File .mat {lab}", None, optional=True, types=["mat"],
+                                         dialog=MAT_DIALOG)
+                if data is not None:
+                    try:
+                        mats[k] = load_mat(data, label, lab)
+                        _mat_info(mats[k])
+                    except MatError as e:
+                        st.error(str(e))
+    else:
+        st.markdown(f"Scegli le due cartelle con i log delle manovre ({A} e {B}): una sottocartella per manovra "
+                    f"con dentro `<manovra>{folders.SUFFIX}.mat`. Le manovre vengono appaiate per nome e "
+                    "confrontate una alla volta con le impostazioni del grafico qui sotto.")
+        ca, cb = st.columns(2)
+        scans = {}
+        for col, k, lab in ((ca, "A", A), (cb, "B", B)):
+            with col:
+                key = f"dir_{k}"
+                if key not in st.session_state:
+                    st.session_state[key] = store.last(key, "") or ""
+                st.text_input(f"Cartella {lab}", key=key, placeholder="es. C:\\…\\BL18_1_NN_mu02")
+                _browse(key, f"Cartella delle manovre {lab}", folder=True)
+                path = st.session_state[key].strip().strip('"')
+                if path:
+                    sc = scan_folder(path)
+                    for w in sc.warnings:
+                        st.warning(w)
+                    if sc.files:
+                        scans[k] = sc
+                        st.caption(f"{len(sc.files)} manovre con {folders.SUFFIX}.mat")
+                        store.set_last(key, path)          # riproposta al prossimo avvio
+        if scans:
+            st.button("↻ Rileggi le cartelle", key="dir_refresh", on_click=scan_folder.clear,
+                      help="Se nel frattempo sono state aggiunte manovre")
+        rows = folders.pair(scans.get("A"), scans.get("B"))
+        if rows:
+            n_both = sum(1 for r in rows if r["A"] and r["B"])
+            only_a = [r["maneuver"] for r in rows if r["A"] and not r["B"]]
+            only_b = [r["maneuver"] for r in rows if r["B"] and not r["A"]]
+            msg = f"{n_both} manovre in entrambe le cartelle"
+            if only_a:
+                msg += f" · {len(only_a)} solo in {A}"
+            if only_b:
+                msg += f" · {len(only_b)} solo in {B}"
+            st.caption(msg)
+            groups_m: list[str] = []
+            for r in rows:
+                for g in (r["cluster"], r["subcluster"]):
+                    if g not in groups_m:
+                        groups_m.append(g)
+            f1, f2 = st.columns([2, 1])
+            g_sel = f1.selectbox("Tipologia di manovra", ["(tutte)"] + groups_m, key="ts_mgroup",
+                                 format_func=lambda g: g if " · " not in g else "    └ " + g.split(" · ", 1)[1])
+            only_both = f2.checkbox("Solo manovre presenti in entrambe", value=True, key="ts_mboth",
+                                    disabled=not (only_a or only_b))
+            man_rows = [r for r in rows if (g_sel == "(tutte)" or g_sel in (r["cluster"], r["subcluster"]))
+                        and (not only_both or (r["A"] and r["B"]))]
+            opts = [r["maneuver"] for r in man_rows]
+            info = {r["maneuver"]: r for r in man_rows}
+            if not opts:
+                st.info("Nessuna manovra con questi filtri.")
+            else:
+                if st.session_state.get("ts_man") not in opts:
+                    st.session_state["ts_man"] = opts[0]
+
+                def _step(d, opts=opts):
+                    i = opts.index(st.session_state["ts_man"]) if st.session_state["ts_man"] in opts else 0
+                    st.session_state["ts_man"] = opts[(i + d) % len(opts)]
+
+                def man_fmt(n):
+                    r = info[n]
+                    miss = "" if r["A"] and r["B"] else f"   (solo {A if r['A'] else B})"
+                    return f"{n}{miss}"
+                m1, m2, m3 = st.columns([0.6, 5, 0.6], vertical_alignment="bottom")
+                m1.button("◀", key="ts_prev", on_click=_step, args=(-1,), width="stretch", help="Manovra precedente")
+                man_sel = m2.selectbox(f"Manovra ({opts.index(st.session_state['ts_man']) + 1} di {len(opts)})",
+                                       opts, key="ts_man", format_func=man_fmt)
+                m3.button("▶", key="ts_next", on_click=_step, args=(1,), width="stretch", help="Manovra successiva")
+                r = info[man_sel]
+                for k, lab in (("A", A), ("B", B)):
+                    if r[k] is not None:
+                        try:
+                            mats[k] = load_mat_path(str(r[k]), r[k].stat().st_mtime, lab)
+                        except (MatError, OSError) as e:
+                            st.error(f"{lab}: {e}")
+                for col, k, lab in zip(st.columns(2), ("A", "B"), (A, B)):
+                    with col:
+                        if r[k] is None:
+                            st.caption(f"{lab}: manovra assente in questa cartella")
+                        elif mats[k] is not None:
+                            st.caption(f"{lab}: {r[k].parent.name}/{r[k].name}", help=str(r[k]))
+                            _mat_info(mats[k])
     loaded = {k: m for k, m in mats.items() if m is not None}
     # sempre visibile: i preset si possono caricare anche prima di aprire i .mat (vengono applicati appena
     # carichi un file); per salvare serve un .mat aperto, perché i controlli del grafico esistono solo allora
@@ -505,7 +613,8 @@ with tab_t:
               describe=_ts_describe, can_save=bool(loaded),
               save_hint="" if loaded else "Carica almeno un .mat per impostare e salvare il grafico")
     if not loaded:
-        st.info("Carica almeno un file .mat.")
+        st.info("Carica almeno un file .mat." if ts_src == "file" else
+                "Scegli almeno una cartella con le manovre (sottocartelle con i file _Sensify.mat).")
     else:
         pend = st.session_state.pop("ts_pending", None)
         if pend and "calc" in pend:
@@ -631,6 +740,7 @@ with tab_t:
             lost = []
             for i, p in enumerate(pend.get("panels", [])):
                 st.session_state[f"ts_vars_{i}"] = [v for v in p.get("vars", []) if v in allv]
+                st.session_state[f"ts_want_{i}"] = list(p.get("vars", []))
                 lost += [v for v in p.get("vars", []) if v not in allv]
                 st.session_state[f"ts_show_{i}"] = p.get("show", "both") if p.get("show") in ("both", "A", "B") \
                     else "both"
@@ -647,25 +757,84 @@ with tab_t:
         panels = []
         st.caption(f"Griglia {n_rows} × {n_cols}: i subplot sono numerati per righe "
                    "(riga 1: colonna 1, 2, …; poi riga 2).")
+        prev_allv = set(st.session_state.get("ts_allv_prev", allv))
+        st.session_state["ts_allv_prev"] = list(allv)
         for i in range(n_rows * n_cols):
             r, c = divmod(i, n_cols)
             tag = f"Subplot {i + 1} (riga {r + 1}, col. {c + 1})" if n_cols > 1 else f"Subplot {i + 1}"
             c1, c2 = st.columns([4, 2])
             vkey = f"ts_vars_{i}"
+            wkey = f"ts_want_{i}"     # selezione voluta: comprende i segnali assenti nella manovra corrente
             if vkey not in st.session_state:
-                st.session_state[vkey] = [v for v in allv[i:i + 1]]
-            st.session_state[vkey] = [v for v in st.session_state[vkey] if v in allv]   # dopo un cambio file
+                st.session_state[vkey] = list(st.session_state.get(wkey, allv[i:i + 1]))
+            cur = [v for v in st.session_state[vkey] if v in allv]           # dopo un cambio file/manovra
+            want = st.session_state.get(wkey, [])
+            # ritornano i segnali voluti che mancavano nella manovra precedente (nell'ordine scelto)
+            back = [v for v in want if v in allv and v not in prev_allv and v not in cur]
+            if back and [v for v in want if v in cur] == cur:
+                st.session_state[vkey] = [v for v in want if v in cur or v in back]
+            else:                                      # selezione appena cambiata dall'utente: vale la sua
+                st.session_state[vkey] = cur + back
             vars_i = c1.multiselect(f"{tag}: variabili", allv, key=vkey, format_func=var_fmt,
                                     placeholder="scrivi per cercare…")
             show_i = c2.radio(f"{tag}: mostra", list(show_opts), format_func=show_opts.get,
                               key=f"ts_show_{i}", horizontal=True)
+            old_want = st.session_state.get(wkey, [])
+            if all(v in allv for v in old_want):
+                st.session_state[wkey] = list(vars_i)
+            else:                    # tieni al loro posto i segnali voluti che mancano in questa manovra
+                queue = [v for v in vars_i if v in old_want]
+                new_want = [v for v in old_want if v not in allv or v in vars_i]
+                new_want = [v if v not in allv else queue.pop(0) for v in new_want]
+                st.session_state[wkey] = new_want + [v for v in vars_i if v not in old_want]
             panels.append({"vars": vars_i, "show": show_i})
+        if man_sel:
+            st.markdown(f"#### {man_sel}  ·  {folders.classify(man_sel)[1]}")
         st.plotly_chart(plots.timeseries(mats, panels, shared_x=shared, panel_height=h_pan, cols=n_cols),
                         width="stretch",
                         config=PLOT_CFG)
         st.caption("Con una sola variabile nel subplot: blu = " + A + ", arancio = " + B
                    + ". Con più variabili: un colore per variabile, linea continua = " + A + ", tratteggiata = "
                    + B + ". Trascina per zoomare, doppio click per tornare alla vista intera.")
+
+        # ---------------- Report con tutte le manovre ----------------
+        if ts_src == "dir" and man_rows:
+            st.markdown("**📄 Report di tutte le manovre**")
+            st.caption(f"Un grafico per manovra, con le impostazioni e i calcoli correnti, per le {len(man_rows)} "
+                       "manovre del filtro qui sopra. Il file HTML funziona offline.")
+            if st.button(f"Crea report HTML ({len(man_rows)} manovre)", key="ts_report_btn"):
+                bar = st.progress(0.0, text="Preparazione…")
+                sections = []
+                for j, r in enumerate(man_rows):
+                    bar.progress(j / len(man_rows), text=f"{r['maneuver']} ({j + 1}/{len(man_rows)})")
+                    notes, mm = [], {}
+                    for k, lab in (("A", A), ("B", B)):
+                        mm[k] = None
+                        if r[k] is None:
+                            notes.append(f"Manovra assente in {lab}.")
+                            continue
+                        try:
+                            mm[k] = load_mat_path(str(r[k]), r[k].stat().st_mtime, lab)
+                        except (MatError, OSError) as e:
+                            notes.append(f"{lab}: {e}")
+                    fig = None
+                    if any(mm.values()):
+                        fig, errs = folders.maneuver_figure(mm, panels, st.session_state.get("ts_calc", ""),
+                                                            shared_x=shared, panel_height=h_pan, cols=n_cols)
+                        notes += [f"Calcoli: {e}" for e in errs]
+                    sections.append({"maneuver": r["maneuver"], "cluster": r["subcluster"], "fig": fig,
+                                     "notes": notes})
+                bar.progress(1.0, text="Scrittura del report…")
+                html_doc = timeseries_report(sections, A, B, (st.session_state.get("dir_A", ""),
+                                                              st.session_state.get("dir_B", "")),
+                                             settings=_ts_describe(_ts_collect()))
+                st.session_state["ts_report"] = (html_doc.encode("utf-8"), f"timeseries_{A}_vs_{B}.html",
+                                                 len(sections))
+                bar.empty()
+            if st.session_state.get("ts_report"):
+                data_r, fname, n_r = st.session_state["ts_report"]
+                st.download_button(f"⬇️ Scarica report ({n_r} manovre, {len(data_r) / 1e6:.1f} MB)", data_r,
+                                   file_name=fname, mime="text/html", key="ts_report_dl")
 
 # --------------------------------------------------------------------------------------------
 with tab_d:
