@@ -20,7 +20,7 @@ def _tree(root: Path, mans, gain=1.0, extra=None):
     for m in mans:
         d = root / m
         d.mkdir(parents=True)
-        sio.savemat(d / f"{m}.mat", {"time": t, "big": t})                         # da ignorare
+        sio.savemat(d / f"{m}.mat", {"time": t, "big": t, "Ax": 3 * t})            # file principale
         sio.savemat(d / f"{m}_Sensify.mat", {
             "Ax": {"time": t, "signals": {"values": gain * np.sin(t)}},
             "vx": {"time": t[::2], "signals": {"values": gain * t[::2]}},
@@ -32,7 +32,8 @@ def _tree(root: Path, mans, gain=1.0, extra=None):
 def test_scan_and_pair(tmp_path):
     a = folders.scan(_tree(tmp_path / "NN", MANS))
     b = folders.scan(_tree(tmp_path / "SS", MANS[:2] + ["CRC_R100"]))
-    assert sorted(a.files) == sorted(MANS) and all(p.name.endswith("_Sensify.mat") for p in a.files.values())
+    assert sorted(a.files) == sorted(MANS) and a.tags == ["principale", "Sensify"]
+    assert a.files[MANS[0]]["Sensify"].name == f"{MANS[0]}_Sensify.mat"
     rows = folders.pair(a, b)
     assert [r["maneuver"] for r in rows] == ["CRC_R100", *MANS]                 # ordine per cluster
     r = {x["maneuver"]: x for x in rows}
@@ -50,8 +51,8 @@ def test_report(tmp_path):
     from perfcompare.matfiles import read_mat
     a = folders.scan(_tree(tmp_path / "NN", MANS))
     sections = []
-    for m, p in a.files.items():
-        fig, errs = folders.maneuver_figure({"A": read_mat(p, "NN"), "B": None},
+    for m, files in a.files.items():
+        fig, errs = folders.maneuver_figure({"A": read_mat(files["Sensify"], "NN"), "B": None},
                                             [{"vars": ["Ax", "j"], "show": "both"}], "j = derivative(Ax)")
         assert not errs and len(fig.data) == 2
         sections.append({"maneuver": m, "cluster": "c", "fig": fig, "notes": []})
@@ -77,8 +78,12 @@ def test_app_folders(env):
     at.text_input(key="dir_A").set_value(str(da)).run()
     at.text_input(key="dir_B").set_value(str(db)).run()
     assert not at.exception and not at.error
+    assert at.multiselect(key="ts_tags").value == ["principale", "Sensify"]
     man = at.selectbox(key="ts_man")
     assert man.options == MANS[:2]                                       # solo quelle in entrambe
+    opts0 = at.multiselect(key="ts_vars_0").options
+    assert {"Ax", "Sensify.Ax", "big", "vx"} <= set(opts0)                      # segnali di entrambi i file
+    assert any(o.startswith("onlyfirst") for o in opts0)                        # mostrato "(solo NN)"
     at.multiselect(key="ts_vars_0").set_value(["onlyfirst", "Ax"]).run()
     next(b for b in at.button if b.key == "ts_next").click().run()       # manovra successiva
     assert at.selectbox(key="ts_man").value == MANS[1]
@@ -93,3 +98,14 @@ def test_app_folders(env):
     assert last["dir_A"] == str(da) and last["dir_B"] == str(db)
     at2 = AppTest.from_file(APP, default_timeout=120).run()              # rilancio: cartelle ricordate
     assert at2.text_input(key="dir_A").value == str(da)
+
+
+def test_merge_names_and_times(tmp_path):
+    from perfcompare.matfiles import merge, read_mat
+    files = \
+        folders.scan(_tree(tmp_path / "NN", MANS[:1])).files[MANS[0]]
+    m = merge([(t, read_mat(p, "NN")) for t, p in files.items()], "NN")
+    assert set(m.signals) == {"big", "Ax", "Sensify.Ax", "vx"}
+    assert m.origin["Sensify.Ax"] == "Sensify" and m.origin["big"] == "principale"
+    assert len(m.t_of("vx")) == 101 and "Ax" not in m.times and "Sensify.Ax" not in m.times
+    np.testing.assert_allclose(m.signals["Ax"], 3 * np.linspace(0, 2, 201))

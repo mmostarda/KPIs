@@ -1,14 +1,16 @@
-"""Cartelle con i log delle manovre: una sottocartella per manovra, con dentro il file `<manovra>_Sensify.mat`.
+"""Cartelle con i log delle manovre: una sottocartella per manovra con i suoi file .mat.
 
     BL18_1_NN_mu02/
         MeshR0_JpMu1to02_V100kph/
-            MeshR0_JpMu1to02_V100kph.mat            <- ignorato
-            MeshR0_JpMu1to02_V100kph_Sensify.mat    <- segnali usati
+            MeshR0_JpMu1to02_V100kph.mat            <- file "principale"
+            MeshR0_JpMu1to02_V100kph_Sensify.mat    <- file "Sensify"
             ...
         MeshR100_SpMu1to02_V65kph/
             ...
 
-Le manovre delle due cartelle (opzione A e B) vengono appaiate per nome.
+I .mat della stessa manovra vengono uniti: i segnali di tutti i file sono disponibili insieme.
+Ogni file ha un'etichetta presa da quello che segue il nome della manovra (`_Sensify` -> "Sensify";
+nessun suffisso -> "principale"). Le manovre delle due cartelle (opzione A e B) vengono appaiate per nome.
 """
 
 from __future__ import annotations
@@ -19,13 +21,23 @@ from pathlib import Path
 from .clusters import classify, sort_key  # noqa: F401 (classify usato anche dall'app)
 
 SUFFIX = "_Sensify"
+MAIN_TAG = "principale"
 
 
 @dataclass
 class ManeuverFolder:
     root: str
-    files: dict[str, Path] = field(default_factory=dict)     # manovra -> file _Sensify.mat
+    files: dict[str, dict[str, Path]] = field(default_factory=dict)   # manovra -> {etichetta: file .mat}
     warnings: list[str] = field(default_factory=list)
+
+    @property
+    def tags(self) -> list[str]:
+        return sort_tags({t for f in self.files.values() for t in f})
+
+
+def sort_tags(tags) -> list[str]:
+    """Prima il file principale, poi Sensify, poi gli altri in ordine alfabetico."""
+    return sorted(tags, key=lambda t: (t != MAIN_TAG, t.lower() != SUFFIX.strip("_").lower(), t.lower()))
 
 
 def maneuver_name(p: Path) -> str:
@@ -34,14 +46,23 @@ def maneuver_name(p: Path) -> str:
     return stem[: -len(SUFFIX)] if stem.lower().endswith(SUFFIX.lower()) else stem
 
 
+def file_tag(p: Path, maneuver: str) -> str:
+    """Etichetta del file nella manovra: 'Sensify' per <manovra>_Sensify.mat, 'principale' per <manovra>.mat."""
+    stem = p.stem
+    if stem.lower().startswith(maneuver.lower()):
+        rest = stem[len(maneuver):].strip("_ -")
+        return rest or MAIN_TAG
+    return stem
+
+
 def scan(root: str | Path, max_depth: int = 3) -> ManeuverFolder:
-    """Trova i file *_Sensify.mat nella cartella e nelle sottocartelle (fino a `max_depth` livelli)."""
+    """Trova le manovre: ogni cartella (fino a `max_depth` livelli) che contiene file .mat è una manovra, con il
+    nome della cartella. I .mat messi direttamente nella cartella scelta sono raggruppati per nome del file."""
     root = Path(str(root).strip().strip('"'))
     out = ManeuverFolder(str(root))
     if not root.is_dir():
         out.warnings.append(f"Cartella non trovata: {root}")
         return out
-    found: list[Path] = []
     level = [root]
     for _ in range(max_depth + 1):
         nxt = []
@@ -51,20 +72,21 @@ def scan(root: str | Path, max_depth: int = 3) -> ManeuverFolder:
             except OSError as e:
                 out.warnings.append(f"Cartella non leggibile: {d} ({e})")
                 continue
-            for p in entries:
-                if p.is_dir():
-                    nxt.append(p)
-                elif p.suffix.lower() == ".mat" and p.stem.lower().endswith(SUFFIX.lower()):
-                    found.append(p)
+            mats = [p for p in entries if p.is_file() and p.suffix.lower() == ".mat"]
+            nxt += [p for p in entries if p.is_dir()]
+            groups: dict[str, list[Path]] = {}
+            for p in mats:
+                groups.setdefault(d.name if d != root else maneuver_name(p), []).append(p)
+            for man, ps in groups.items():
+                if man in out.files:
+                    out.warnings.append(f"Manovra '{man}' trovata due volte: uso {next(iter(out.files[man].values())).parent}, "
+                                        f"ignoro {d}")
+                    continue
+                tags = {file_tag(p, man): p for p in ps}
+                out.files[man] = {t: tags[t] for t in sort_tags(tags)}
         level = nxt
-    for p in found:
-        name = maneuver_name(p)
-        if name in out.files:
-            out.warnings.append(f"Manovra '{name}' trovata due volte: uso {out.files[name]}, ignoro {p}")
-            continue
-        out.files[name] = p
     if not out.files:
-        out.warnings.append(f"Nessun file *{SUFFIX}.mat in {root} (né nelle sottocartelle).")
+        out.warnings.append(f"Nessun file .mat in {root} (né nelle sottocartelle).")
     return out
 
 

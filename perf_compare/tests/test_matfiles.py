@@ -155,3 +155,53 @@ def test_calc_and_plot_mixed_times(tmp_path):
     d = calc.with_derived(m, r)
     fig = timeseries({"A": d, "B": None}, [{"vars": ["Ax", "vx"], "show": "A"}, {"vars": ["j"], "show": "A"}])
     assert [len(t.x) for t in fig.data] == [51, 501, 51]
+
+
+# ---------------- oggetti MATLAB timeseries (decodificati con mat-io) ----------------
+
+class _FakeOpaque:
+    def __init__(self, classname, properties):
+        self.classname, self.properties = classname, properties
+
+
+def test_timeseries_with_matio(monkeypatch, tmp_path):
+    import sys
+    import types
+
+    from perfcompare import matfiles
+    t = np.linspace(0, 1, 11)
+    ts_explicit = _FakeOpaque("timeseries", {"Data_": np.sin(t).reshape(-1, 1), "Time_": t.reshape(-1, 1),
+                                            "Name": np.array(["Ax"])})
+    info = _FakeOpaque("tsdata.timemetadata", {"Start": np.array([[0.5]]), "Increment": np.array([[0.1]]),
+                                               "Length": np.array([[6]])})
+    ts_uniform = _FakeOpaque("timeseries", {"Data": np.c_[np.arange(6.0), -np.arange(6.0)],
+                                           "Time": np.zeros((0, 0)), "TimeInfo": info})
+    rec = np.zeros((1, 1), dtype=[("Values", object), ("Name", object)])   # struct alla scipy con timeseries
+    rec[0, 0]["Values"] = ts_explicit
+    rec[0, 0]["Name"] = np.array(["sig"])
+    fake = types.ModuleType("matio")
+    fake.load_from_mat = lambda path: {"Ax": ts_explicit, "Wheel": ts_uniform, "logs": rec,
+                                       "other": _FakeOpaque("myclass", {})}
+    monkeypatch.setitem(sys.modules, "matio", fake)
+    # il lettore scipy segnala un oggetto: si rilegge con mat-io
+    monkeypatch.setattr(matfiles, "_load_v5", lambda data: {"Ax": matfiles._Opaque(matfiles.OPAQUE_REASON)})
+    p = tmp_path / "ts.mat"
+    p.write_bytes(b"x" * 200)
+    m = read_mat(p, "NN")
+    assert set(m.signals) == {"Ax", "Wheel[1]", "Wheel[2]", "logs.Values"}
+    np.testing.assert_allclose(m.t_of("Wheel[1]"), [0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
+    np.testing.assert_allclose(m.signals["Wheel[2]"], -np.arange(6.0))
+    assert len(m.t_of("Ax")) == 11 and "other" in m.skipped
+
+
+def test_timeseries_without_matio(monkeypatch, tmp_path):
+    import sys
+
+    from perfcompare import matfiles
+    monkeypatch.setitem(sys.modules, "matio", None)                 # import matio -> ImportError
+    monkeypatch.setattr(matfiles, "_load_v5", lambda data: {
+        "time": T, "vx": T, "ts": matfiles._Opaque(matfiles.OPAQUE_REASON)})
+    p = tmp_path / "ts.mat"
+    p.write_bytes(b"x" * 200)
+    m = read_mat(p)
+    assert list(m.signals) == ["vx"] and "mat-io" in m.skipped["ts"]

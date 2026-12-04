@@ -41,6 +41,7 @@ class MatSignals:
     signals: dict[str, np.ndarray]              # nome -> valori
     skipped: dict[str, str] = field(default_factory=dict)          # nome -> motivo
     times: dict[str, np.ndarray] = field(default_factory=dict)     # tempi dei segnali che non usano `time`
+    origin: dict[str, str] = field(default_factory=dict)            # segnale -> file di provenienza (unione)
 
     def t_of(self, name: str) -> np.ndarray:
         """Tempo del segnale `name`."""
@@ -69,6 +70,10 @@ class _Opaque(str):
     """Variabile non convertibile (il testo è il motivo)."""
 
 
+OPAQUE_REASON = ("oggetto MATLAB (es. timeseries, Simulink Dataset): per leggerlo installa mat-io "
+                 "(pip install mat-io), oppure salvalo come struct o array")
+
+
 def _load_v5(data: bytes) -> dict[str, object]:
     from scipy.io import loadmat
     raw = loadmat(io.BytesIO(data), simplify_cells=True)
@@ -82,7 +87,7 @@ def _load_v5(data: bytes) -> dict[str, object]:
 
 def _from_v5(v, depth=0):
     if type(v).__name__ == "MatlabOpaque":
-        return _Opaque("oggetto MATLAB (es. timeseries o Simulink Dataset): salvalo come struct o array")
+        return _Opaque(OPAQUE_REASON)
     if depth > MAX_DEPTH:
         return _Opaque("struct troppo annidata")
     if isinstance(v, dict):
@@ -116,7 +121,7 @@ def _from_h5(f, obj, depth=0):
     cls = _h5_cls(obj)
     if isinstance(obj, h5py.Group):
         if obj.attrs.get("MATLAB_object_decode") is not None or cls not in ("", "struct"):
-            return _Opaque(f"oggetto MATLAB '{cls}': salvalo come struct o array")
+            return _Opaque(OPAQUE_REASON)
         fields = {k: c for k, c in obj.items() if not k.startswith("#")}
         # struct array: ogni campo è un dataset di riferimenti (uno per elemento)
         refs = {k: c for k, c in fields.items()
@@ -130,6 +135,8 @@ def _from_h5(f, obj, depth=0):
                 return items[0] if len(items) == 1 else items
         return {k: _from_h5(f, c, depth + 1) for k, c in fields.items()}
     # dataset
+    if obj.attrs.get("MATLAB_object_decode") is not None:          # oggetto (es. timeseries): riferimenti
+        return _Opaque(OPAQUE_REASON)
     if obj.attrs.get("MATLAB_empty"):
         return np.array([])
     if obj.dtype == h5py.ref_dtype:                                 # cell array
@@ -139,6 +146,126 @@ def _from_h5(f, obj, depth=0):
     if obj.dtype.kind not in "biuf":
         return _Opaque(f"tipo MATLAB '{cls or obj.dtype}'")
     return np.squeeze(np.asarray(obj[()]).T)                       # MATLAB salva per colonne
+
+
+# --------------------------------------------------------------------------------------------
+# Oggetti MATLAB (timeseries, Simulink Dataset, table/timetable) con la libreria mat-io, se installata
+# --------------------------------------------------------------------------------------------
+
+def _has_opaque(v, depth=0) -> bool:
+    if isinstance(v, _Opaque) and str(v) == OPAQUE_REASON:
+        return True
+    if depth > MAX_DEPTH:
+        return False
+    if isinstance(v, dict):
+        return any(_has_opaque(x, depth + 1) for x in v.values())
+    if isinstance(v, list):
+        return any(_has_opaque(x, depth + 1) for x in v)
+    return False
+
+
+def _load_matio(data: bytes) -> dict[str, object] | None:
+    """Rilegge il file con mat-io (decodifica gli oggetti MATLAB). None se mat-io non è installata."""
+    try:
+        from matio import load_from_mat
+    except ImportError:
+        return None
+    import os
+    import tempfile
+    fd, tmp = tempfile.mkstemp(suffix=".mat")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        raw = load_from_mat(tmp)
+    finally:
+        os.remove(tmp)
+    return {k: _from_matio(v) for k, v in raw.items() if not k.startswith("__")}
+
+
+def _num_or_none(v):
+    v = _from_matio(v)
+    if isinstance(v, np.ndarray) and v.dtype.kind in "biuf" and v.size:
+        return v
+    if isinstance(v, (int, float, np.number)) and not isinstance(v, bool):
+        return np.asarray(float(v))
+    return None
+
+
+def _props(v) -> dict:
+    p = getattr(v, "properties", v)
+    if isinstance(p, np.ndarray) and p.dtype == object and p.size == 1:
+        p = p.ravel()[0]
+    return p if isinstance(p, dict) else {}
+
+
+def _timeseries(props: dict):
+    """timeseries MATLAB -> {"time", "values"} (formato letto come struct con tempo proprio)."""
+    data = next((d for d in (_num_or_none(props.get(k)) for k in ("Data", "Data_", "data")) if d is not None), None)
+    if data is None:
+        return _Opaque("timeseries senza dati leggibili")
+    t = next((x for x in (_num_or_none(props.get(k)) for k in ("Time", "Time_", "time")) if x is not None), None)
+    if t is None or t.size < 2:                                   # tempo uniforme: Start + Increment
+        info = _props(props.get("TimeInfo"))
+        start = _num_or_none(info.get("Start"))
+        inc = _num_or_none(info.get("Increment"))
+        n = _num_or_none(info.get("Length"))
+        d = np.squeeze(data)
+        n = int(n) if n is not None else (d.shape[0] if d.ndim else 1)
+        if inc is None or not np.isfinite(float(inc)):
+            return _Opaque("timeseries senza vettore tempo leggibile")
+        t = float(start if start is not None else 0.0) + float(inc) * np.arange(n)
+    return {"time": np.squeeze(t).astype(float), "values": data}
+
+
+def _frame(df):
+    """table/timetable (pandas) -> struct: timetable con tempo proprio (secondi), table senza."""
+    import pandas as pd
+    out: dict[str, object] = {}
+    idx = df.index
+    if isinstance(idx, pd.TimedeltaIndex):
+        out["time"] = idx.total_seconds().to_numpy(float)
+    elif isinstance(idx, pd.DatetimeIndex):
+        out["time"] = (idx - idx[0]).total_seconds().to_numpy(float)
+    for c in df.columns:
+        col = df[c]
+        if pd.api.types.is_numeric_dtype(col):
+            out[str(c)] = col.to_numpy(float)
+    return out
+
+
+def _from_matio(v, depth=0):
+    if depth > MAX_DEPTH:
+        return _Opaque("struct troppo annidata")
+    cls = getattr(v, "classname", None)
+    if cls is not None and hasattr(v, "properties"):              # MatlabOpaque
+        if cls == "timeseries":
+            return _timeseries({k: x for k, x in _props(v).items()})
+        p = _props(v)
+        return {k: _from_matio(x, depth + 1) for k, x in p.items()} if p else _Opaque(f"oggetto MATLAB '{cls}'")
+    try:
+        import pandas as pd
+        if isinstance(v, pd.DataFrame):
+            return _frame(v)
+    except ImportError:
+        pass
+    if isinstance(v, dict):
+        return {k: _from_matio(x, depth + 1) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        items = [_from_matio(x, depth + 1) for x in list(v)[:MAX_ITEMS]]
+        return items[0] if len(items) == 1 else items
+    if isinstance(v, np.void) and v.dtype.names:                   # elemento di struct
+        return {n: _from_matio(v[n], depth + 1) for n in v.dtype.names}
+    if isinstance(v, np.ndarray):
+        if v.dtype.names:                                          # struct (array)
+            items = [{n: _from_matio(e[n], depth + 1) for n in v.dtype.names} for e in v.ravel()[:MAX_ITEMS]]
+            return items[0] if len(items) == 1 else items
+        if v.dtype.kind == "O":                                    # cell / array di oggetti
+            items = [_from_matio(x, depth + 1) for x in v.ravel()[:MAX_ITEMS]]
+            return items[0] if len(items) == 1 else items
+        if v.dtype.kind == "U":
+            return "".join(v.ravel().tolist())
+        return np.squeeze(np.asarray(v))
+    return v
 
 
 # --------------------------------------------------------------------------------------------
@@ -270,6 +397,17 @@ def read_mat(src: str | Path | BinaryIO | bytes, name: str = "", source_label: s
         except Exception as e:  # noqa: BLE001
             raise MatError(f"File .mat non leggibile ({label}): {e}") from e
 
+    if _has_opaque(raw):               # oggetti MATLAB (timeseries…): prova con mat-io
+        try:
+            dec = _load_matio(data)
+        except Exception as e:  # noqa: BLE001
+            dec = None
+            for k, v in raw.items():
+                if _has_opaque(v):
+                    raw[k] = _Opaque(f"oggetto MATLAB non decodificato da mat-io: {e}")
+        if dec is not None:
+            raw = dec
+
     tkey = next((k for k in raw if k == "time"), None) or next((k for k in raw if k.lower() == "time"), None)
     global_t = _time_vec(raw[tkey]) if tkey is not None else None
 
@@ -316,3 +454,37 @@ def read_mat(src: str | Path | BinaryIO | bytes, name: str = "", source_label: s
     return MatSignals(name=name or Path(label).stem, source=label, time=main,
                       signals={s: col.signals[s] for s in order}, skipped=col.skipped,
                       times={s: times[s] for s in order if s in times})
+
+
+def merge(parts: list[tuple[str, MatSignals]], name: str = "") -> MatSignals:
+    """Unisce più .mat della stessa manovra (es. il file completo e il _Sensify).
+
+    Il tempo principale è quello del primo file; ogni segnale tiene il suo tempo. Se un nome c'è già,
+    il segnale del file successivo diventa `<etichetta file>.<nome>` (es. `Sensify.Ax`)."""
+    if not parts:
+        raise MatError("Nessun file da unire.")
+    if len(parts) == 1:
+        tag, m = parts[0]
+        return MatSignals(name=name or m.name, source=m.source, time=m.time, signals=dict(m.signals),
+                          skipped=dict(m.skipped), times=dict(m.times), origin={s: tag for s in m.signals})
+    main = parts[0][1].time
+    signals, times, origin, skipped = {}, {}, {}, {}
+    bases: list[np.ndarray] = []
+    for tag, m in parts:
+        for s, v in m.signals.items():
+            out = s if s not in signals else f"{tag}.{s}"
+            k = 2
+            while out in signals:
+                out, k = f"{tag}{k}.{s}", k + 1
+            signals[out], origin[out] = v, tag
+            t = m.t_of(s)
+            if not _same_t(main, t):
+                b = next((x for x in bases if _same_t(x, t)), None)
+                if b is None:
+                    bases.append(t)
+                    b = t
+                times[out] = b
+        for s, why in m.skipped.items():
+            skipped[f"{tag}: {s}"] = why
+    return MatSignals(name=name or parts[0][1].name, source="; ".join(m.source for _, m in parts), time=main,
+                      signals=signals, skipped=skipped, times=times, origin=origin)

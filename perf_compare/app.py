@@ -20,7 +20,7 @@ from perfcompare import defaults, plots  # noqa: E402
 from perfcompare import calc, folders  # noqa: E402
 from perfcompare import settings_store as store  # noqa: E402
 from perfcompare.clusters import sort_key  # noqa: E402
-from perfcompare.matfiles import MatError, read_mat  # noqa: E402
+from perfcompare.matfiles import MatError, merge as merge_mats, read_mat  # noqa: E402
 from perfcompare.loader import read_mapping, read_perftable, short_name, write_mapping_template  # noqa: E402
 from perfcompare.report import build_html, timeseries_report, to_excel_bytes  # noqa: E402
 
@@ -49,13 +49,27 @@ def load_mat(data: bytes, label: str, name: str):
     return read_mat(data, name=name, source_label=label)
 
 
-@st.cache_data(show_spinner="Lettura .mat…", max_entries=16)
+@st.cache_data(show_spinner="Lettura .mat…", max_entries=8)
 def load_mat_path(path: str, mtime: float, name: str):
     """.mat da percorso (cartelle manovre); mtime nella chiave: si rilegge se il file cambia."""
     return read_mat(path, name=name)
 
 
-@st.cache_data(show_spinner="Ricerca dei file _Sensify.mat…", ttl=60)
+def load_maneuver(files: dict | None, name: str, tags: list[str]):
+    """Unisce i .mat selezionati (per etichetta) di una manovra. Restituisce (MatSignals | None, errori)."""
+    if not files:
+        return None, []
+    parts, errs = [], []
+    for tag in [t for t in files if t in tags]:
+        p = files[tag]
+        try:
+            parts.append((tag, load_mat_path(str(p), p.stat().st_mtime, name)))
+        except (MatError, OSError) as e:
+            errs.append(f"{name} · {p.name}: {e}")
+    return (merge_mats(parts, name) if parts else None), errs
+
+
+@st.cache_data(show_spinner="Ricerca dei file .mat…", ttl=60)
 def scan_folder(path: str):
     return folders.scan(path)
 
@@ -490,7 +504,8 @@ with tab_t:
                       f"{nb} basi tempo diverse ({len(m.times)} segnali non sul tempo principale)")
                    + f" · t = {lo:.4g} … {hi:.4g}")
         with st.expander(f"Segnali letti ({len(m.signals)})"):
-            st.dataframe([{"segnale": v, "campioni": len(m.t_of(v)),
+            st.dataframe([{"segnale": v, **({"file": m.origin.get(v, "")} if m.origin else {}),
+                           "campioni": len(m.t_of(v)),
                            "t inizio": float(m.t_of(v)[0]), "t fine": float(m.t_of(v)[-1]),
                            "tempo": "principale" if v not in m.times else "proprio"}
                           for v in m.signals], hide_index=True, width="stretch")
@@ -509,6 +524,7 @@ with tab_t:
                "di array (`veh.Ax`, …). Ogni segnale usa il suo tempo.")
     mats: dict[str, object] = {"A": None, "B": None}
     man_rows: list[dict] = []          # manovre da cartella (per il report di tutte le manovre)
+    mat_tags: list[str] = []
     man_sel = ""
     if ts_src == "file":
         st.markdown(f"Scegli il file **.mat** della stessa manovra per le due opzioni ({A} e {B}).")
@@ -525,8 +541,9 @@ with tab_t:
                         st.error(str(e))
     else:
         st.markdown(f"Scegli le due cartelle con i log delle manovre ({A} e {B}): una sottocartella per manovra "
-                    f"con dentro `<manovra>{folders.SUFFIX}.mat`. Le manovre vengono appaiate per nome e "
-                    "confrontate una alla volta con le impostazioni del grafico qui sotto.")
+                    "con i suoi file .mat (es. `<manovra>.mat` e `<manovra>_Sensify.mat`). I .mat della stessa "
+                    "manovra vengono uniti, così hai a disposizione i segnali di tutti i file. Le manovre vengono "
+                    "appaiate per nome e confrontate una alla volta con le impostazioni del grafico qui sotto.")
         ca, cb = st.columns(2)
         scans = {}
         for col, k, lab in ((ca, "A", A), (cb, "B", B)):
@@ -543,13 +560,28 @@ with tab_t:
                         st.warning(w)
                     if sc.files:
                         scans[k] = sc
-                        st.caption(f"{len(sc.files)} manovre con {folders.SUFFIX}.mat")
+                        st.caption(f"{len(sc.files)} manovre · file: {', '.join(sc.tags)}")
                         store.set_last(key, path)          # riproposta al prossimo avvio
         if scans:
             st.button("↻ Rileggi le cartelle", key="dir_refresh", on_click=scan_folder.clear,
                       help="Se nel frattempo sono state aggiunte manovre")
         rows = folders.pair(scans.get("A"), scans.get("B"))
-        if rows:
+        all_tags = folders.sort_tags({t for sc in scans.values() for t in sc.tags})
+        mat_tags = all_tags
+        if len(all_tags) > 1:
+            if "ts_tags" not in st.session_state:
+                saved_tags = store.last("mat_tags")
+                st.session_state["ts_tags"] = [t for t in (saved_tags or all_tags) if t in all_tags] or all_tags
+            st.session_state["ts_tags"] = [t for t in st.session_state["ts_tags"] if t in all_tags]
+            mat_tags = st.multiselect(
+                "File .mat da unire per ogni manovra", all_tags, key="ts_tags",
+                help=f"«{folders.MAIN_TAG}» = <manovra>.mat; le altre etichette sono il suffisso del nome "
+                     "(es. Sensify = <manovra>_Sensify.mat). Se un segnale ha lo stesso nome in due file, quello "
+                     "del file che segue in questo elenco diventa <etichetta>.<nome> (es. Sensify.Ax).")
+            store.set_last("mat_tags", mat_tags)
+            if not mat_tags:
+                st.warning("Scegli almeno un file da unire.")
+        if rows and mat_tags:
             n_both = sum(1 for r in rows if r["A"] and r["B"])
             only_a = [r["maneuver"] for r in rows if r["A"] and not r["B"]]
             only_b = [r["maneuver"] for r in rows if r["B"] and not r["A"]]
@@ -594,18 +626,20 @@ with tab_t:
                 m3.button("▶", key="ts_next", on_click=_step, args=(1,), width="stretch", help="Manovra successiva")
                 r = info[man_sel]
                 for k, lab in (("A", A), ("B", B)):
-                    if r[k] is not None:
-                        try:
-                            mats[k] = load_mat_path(str(r[k]), r[k].stat().st_mtime, lab)
-                        except (MatError, OSError) as e:
-                            st.error(f"{lab}: {e}")
+                    mats[k], errs_k = load_maneuver(r[k], lab, mat_tags)
+                    for e in errs_k:
+                        st.error(e)
                 for col, k, lab in zip(st.columns(2), ("A", "B"), (A, B)):
                     with col:
                         if r[k] is None:
                             st.caption(f"{lab}: manovra assente in questa cartella")
                         elif mats[k] is not None:
-                            st.caption(f"{lab}: {r[k].parent.name}/{r[k].name}", help=str(r[k]))
+                            used = [p for t, p in r[k].items() if t in mat_tags]
+                            st.caption(f"{lab}: {r[k][next(iter(r[k]))].parent.name} · "
+                                       + " + ".join(p.name for p in used), help="\n".join(map(str, used)))
                             _mat_info(mats[k])
+                        else:
+                            st.caption(f"{lab}: nessuno dei file scelti in questa manovra")
     loaded = {k: m for k, m in mats.items() if m is not None}
     # sempre visibile: i preset si possono caricare anche prima di aprire i .mat (vengono applicati appena
     # carichi un file); per salvare serve un .mat aperto, perché i controlli del grafico esistono solo allora
@@ -813,10 +847,8 @@ with tab_t:
                         if r[k] is None:
                             notes.append(f"Manovra assente in {lab}.")
                             continue
-                        try:
-                            mm[k] = load_mat_path(str(r[k]), r[k].stat().st_mtime, lab)
-                        except (MatError, OSError) as e:
-                            notes.append(f"{lab}: {e}")
+                        mm[k], errs_k = load_maneuver(r[k], lab, mat_tags)
+                        notes += errs_k
                     fig = None
                     if any(mm.values()):
                         fig, errs = folders.maneuver_figure(mm, panels, st.session_state.get("ts_calc", ""),

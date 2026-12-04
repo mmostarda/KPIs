@@ -7,3 +7,6 @@ streamlit>=1.50
 # lettura dei .mat (scheda Time series): scipy per v5/v7, h5py per v7.3
 scipy>=1.10
 h5py>=3.8
+# oggetti MATLAB nei .mat (timeseries, Simulink Dataset, table/timetable): facoltativa ma consigliata.
+# Senza, quegli oggetti compaiono tra le variabili non plottabili (in alternativa: tools/timeseries_to_struct.m)
+mat-io>=1.0
