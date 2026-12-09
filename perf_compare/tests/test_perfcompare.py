@@ -15,7 +15,8 @@ DATA = Path(__file__).resolve().parent.parent / "sample_data"
 @pytest.mark.parametrize("test, cluster, sub", [
     ("CRCMeshR100_UnMu1to1_V10kph", "Constant Radius Cornering", None),
     ("DLCFlatR0_UnMu04to04_V60kph", "Double Lane Change", None),
-    ("MeshR0_JpMu01to04_V100kph", MESH_LONG, "Jump"),
+    ("MeshR0_JpMu01to04_V100kph", MESH_LONG, "Jump positive"),
+    ("MeshR0_JpMu1to02_V100kph", MESH_LONG, "Jump negative"),
     ("MeshR0_SpMu1to01_V100kph", MESH_LONG, "Split"),
     ("MeshR0_UnMu1to1_V100kph", MESH_LONG, "Uniform"),
     ("MeshR100_SpMu1to04_V65kph", MESH_LAT, "Split"),

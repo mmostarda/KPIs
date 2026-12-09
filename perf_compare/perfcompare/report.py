@@ -11,7 +11,7 @@ import plotly.io as pio
 
 from . import analysis as an
 from . import plots
-from .clusters import sort_key
+from .clusters import LEVELS, sort_key
 
 
 def _pct(df: pd.DataFrame, cols) -> pd.DataFrame:
@@ -196,12 +196,16 @@ def timeseries_report(sections: list[dict], a: str, b: str, sources: tuple[str, 
 # --------------------------------------------------------------------------------------------
 
 REPORT_SECTIONS = {
-    "heat_cluster": "Matrice KPI per cluster (mediana Δ%)",
+    "heat_group": "Matrice KPI per gruppo (mediana Δ%)",
     "heat_runs": "Matrice KPI run per run (Δ% di ogni manovra)",
-    "box_kpi": "Box plot per KPI (tutti i cluster)",
-    "box_cluster": "Box plot per cluster (KPI informativi)",
+    "box_kpi": "Box plot per KPI (tutti i gruppi)",
+    "box_group": "Box plot per gruppo (KPI informativi)",
+    "trend_mu": "Trend dei KPI con l'aderenza",
     "maneuvers": "Singole manovre: matrice KPI",
 }
+# sezioni ripetute per ogni raggruppamento scelto (per "manovra" solo la matrice: i box di un solo punto
+# non dicono nulla)
+LEVEL_SECTIONS = ("heat_group", "heat_runs", "box_kpi", "box_group")
 
 
 def _rgba(hex_color: str, a: float) -> str:
@@ -240,29 +244,43 @@ table.mx { width:auto; min-width:min(100%, 720px); } table.mx td { padding:3px 1
 """
 
 
-def full_report(cmp: an.Comparison, level: str = "cluster", sections=("heat_cluster", "heat_runs", "box_kpi",
-                "maneuvers"), maneuvers: list[str] | None = None, ts: dict[str, dict] | None = None,
-                hide_zero: bool = True, settings: str = "", progress=None) -> str:
-    """Report HTML (offline) con le sezioni scelte.
+def _dropdown(prefix: str, options: list[str], bodies: list[str]) -> str:
+    """Menu a tendina che mostra un blocco alla volta (blocchi con id <prefix>-<i>)."""
+    sel = (f"<select onchange=\"document.querySelectorAll('.{prefix}').forEach(e=>e.style.display="
+           f"e.id==='{prefix}-'+this.value?'block':'none');window.dispatchEvent(new Event('resize'))\">"
+           + "".join(f"<option value='{i}'>{html.escape(o)}</option>" for i, o in enumerate(options)) + "</select>")
+    return sel + "".join(f"<div class='{prefix}' id='{prefix}-{i}' style='display:{'block' if i == 0 else 'none'}'>"
+                         f"{b}</div>" for i, b in enumerate(bodies))
 
+
+def full_report(cmp: an.Comparison, level="cluster", sections=("heat_group", "heat_runs", "box_kpi", "maneuvers"),
+                maneuvers: list[str] | None = None, ts: dict[str, dict] | None = None, hide_zero: bool = True,
+                settings: str = "", progress=None, trend: dict | None = None) -> str:
+    """Report HTML (offline) con le sezioni scelte, KPI nell'ordine di cmp.kpis.
+
+    level: un raggruppamento o una lista (cluster, subcluster, aderenza, sub_mu, manovra): le sezioni di
+    LEVEL_SECTIONS sono ripetute per ognuno.
     maneuvers: manovre della sezione "Singole manovre" (default: tutte quelle confrontate).
     ts: per manovra {"fig": figura time series o None, "notes": [testo]} (facoltativo).
+    trend: {"x": "mu1"|"mu2"|"mu_mean"|"dmu", "tests": [manovre] | None, "scope": testo} per la sezione trend.
     progress: funzione (frazione, testo) chiamata durante la costruzione."""
     a, b = cmp.labels
+    levels = [level] if isinstance(level, str) else list(level) or ["cluster"]
     sections = [s for s in REPORT_SECTIONS if s in set(sections)]
-    stats = an.kpi_stats(cmp, level)
     tests = cmp.tests[cmp.tests.paired]
     if maneuvers is None:
         maneuvers = sorted(tests.index, key=lambda t: (sort_key(tests.loc[t, "subcluster"]), t))
     maneuvers = [m for m in maneuvers if m in tests.index]
     ts = ts or {}
+    trend = {"x": "mu2", "tests": None, "scope": "tutte le manovre con l'aderenza nel nome"} | (trend or {})
 
     def step(f, txt):
         if progress:
             progress(f, txt)
 
-    nav = {"heat_cluster": "Matrice per cluster", "heat_runs": "Matrice run per run", "box_kpi": "Box plot per KPI",
-           "box_cluster": "Box plot per cluster", "maneuvers": "Singole manovre"}
+    lv_secs = [s for s in sections if s in LEVEL_SECTIONS]
+    nav = [(f"lv-{lv}", f"Per {LEVELS.get(lv, lv).lower()}") for lv in levels if lv_secs]
+    nav += [(s, REPORT_SECTIONS[s].split(":")[0]) for s in sections if s not in LEVEL_SECTIONS]
     parts = [f"<!doctype html><html lang='it'><head><meta charset='utf-8'>"
              f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
              f"<title>Report {html.escape(a)} vs {html.escape(b)}</title><style>{_CSS}{_CSS_EXTRA}</style></head>"
@@ -271,7 +289,7 @@ def full_report(cmp: an.Comparison, level: str = "cluster", sections=("heat_clus
              f"<p class='muted'>{html.escape(cmp.a.source)}<br>{html.escape(cmp.b.source)}<br>"
              f"{int(cmp.tests.paired.sum())} manovre confrontate · {len(cmp.kpis)} KPI"
              + (f"<br>{html.escape(settings)}" if settings else "") + "</p>",
-             "<nav>" + "".join(f"<a href='#{s}'>{nav[s]}</a>" for s in sections) + "</nav>"]
+             "<nav>" + "".join(f"<a href='#{i}'>{html.escape(t)}</a>" for i, t in nav) + "</nav>"]
     first = True
 
     def fig(f):
@@ -280,34 +298,59 @@ def full_report(cmp: an.Comparison, level: str = "cluster", sections=("heat_clus
         first = False
         return out
 
-    if "heat_cluster" in sections:
-        step(0.02, "Matrice per cluster")
-        parts += [f"<h2 id='heat_cluster'>{REPORT_SECTIONS['heat_cluster']}</h2>",
-                  fig(plots.delta_heatmap(cmp, level, stats=stats))]
-    if "heat_runs" in sections:
-        step(0.05, "Matrice run per run")
-        parts += [f"<h2 id='heat_runs'>{REPORT_SECTIONS['heat_runs']}</h2>",
-                  fig(plots.delta_heatmap_runs(cmp, level, stats=stats))]
-    if "box_kpi" in sections:
-        step(0.1, "Box plot per KPI")
-        glob = an.rank_kpis_global(stats)
-        order = list(glob.kpi) + [k for k in cmp.kpis if k not in set(glob.kpi)]
-        parts.append(f"<h2 id='box_kpi'>{REPORT_SECTIONS['box_kpi']}</h2>"
-                     "<p class='muted'>KPI ordinati dal più rappresentativo. Passa sui punti per vedere la manovra.</p>"
-                     "<select onchange=\"document.querySelectorAll('.kfig').forEach(e=>e.style.display="
-                     "e.id==='k-'+this.value?'block':'none');window.dispatchEvent(new Event('resize'))\">"
-                     + "".join(f"<option value='{i}'>{html.escape(cmp.kpis[k].label)}</option>"
-                               for i, k in enumerate(order)) + "</select>")
-        for i, k in enumerate(order):
-            parts.append(f"<div class='kfig' id='k-{i}' style='display:{'block' if i == 0 else 'none'}'>"
-                         + fig(plots.box_kpi_by_group(cmp, k, level=level)) + "</div>")
-    if "box_cluster" in sections:
-        step(0.2, "Box plot per cluster")
-        parts.append(f"<h2 id='box_cluster'>{REPORT_SECTIONS['box_cluster']}</h2>")
-        for grp in sorted(stats.group.unique(), key=sort_key):
-            s = stats[(stats.group == grp) & stats.informative].sort_values("score", ascending=False)
-            if len(s):
-                parts.append(fig(plots.box_group_kpis(cmp, grp, s.kpi.tolist(), level=level)))
+    n_steps = max(1, len(levels) * len(lv_secs) + ("trend_mu" in sections))
+    done = 0
+    for lv in levels if lv_secs else []:
+        name = LEVELS.get(lv, lv)
+        stats = an.kpi_stats(cmp, lv)
+        parts.append(f"<h2 id='lv-{lv}'>Per {html.escape(name.lower())}</h2>")
+        for sec in lv_secs:
+            step(0.3 * done / n_steps, f"{name}: {REPORT_SECTIONS[sec]}")
+            done += 1
+            if lv == "manovra" and sec != "heat_group":
+                continue
+            if sec == "heat_group":
+                parts += [f"<h3>Matrice KPI per {html.escape(name.lower())}</h3>",
+                          fig(plots.delta_heatmap(cmp, lv, stats=stats))]
+            elif sec == "heat_runs":
+                parts += ["<h3>Matrice run per run</h3>", fig(plots.delta_heatmap_runs(cmp, lv, stats=stats))]
+            elif sec == "box_kpi":
+                parts.append(f"<h3>Box plot per KPI</h3><p class='muted'>Un riquadro per gruppo; passa sui punti "
+                             "per vedere la manovra.</p>")
+                parts.append(_dropdown(f"bk-{lv}", [cmp.kpis[k].label for k in cmp.kpis],
+                                       [fig(plots.box_kpi_by_group(cmp, k, level=lv)) for k in cmp.kpis]))
+            elif sec == "box_group":
+                parts.append("<h3>Box plot per gruppo (KPI informativi)</h3>")
+                grps = sorted(stats.group.unique(), key=sort_key)
+                opts, bodies = [], []
+                for grp in grps:
+                    ks = [k for k in cmp.kpis if k in set(stats[(stats.group == grp) & stats.informative].kpi)]
+                    if ks:
+                        opts.append(grp)
+                        bodies.append(fig(plots.box_group_kpis(cmp, grp, ks, level=lv)))
+                parts.append(_dropdown(f"bg-{lv}", opts, bodies) if opts else
+                             "<p class='muted'>Nessun KPI informativo.</p>")
+    if "trend_mu" in sections:
+        step(0.3 * done / n_steps, "Trend con l'aderenza")
+        x = trend["x"]
+        tt = an.trend_table(cmp, x, trend["tests"])
+        parts.append(f"<h2 id='trend_mu'>Trend dei KPI con l'aderenza</h2>"
+                     f"<p class='muted'>Asse x: {html.escape(an.MU_X[x])} · manovre: {html.escape(trend['scope'])}. "
+                     "ρ = correlazione di rango di Spearman tra aderenza e KPI: +1 il KPI cresce sempre con µ, −1 "
+                     "cala sempre, 0 nessun trend monotono. ρ Δ% dice se la differenza tra B e A dipende "
+                     "dall'aderenza.</p>")
+        parts.append(fig(plots.trend_bars(cmp, tt, x)))
+        if len(tt):
+            show = tt.assign(KPI=tt.kpi.map(lambda k: cmp.kpis[k].label))[
+                ["KPI", "n", "livelli_mu", "rho_A", "rho_B", "rho_delta"]].rename(
+                columns={"livelli_mu": "livelli µ", "rho_A": f"ρ {a}", "rho_B": f"ρ {b}", "rho_delta": "ρ Δ%"})
+            parts.append(_table(show.round(2), 200))
+            ks = list(tt.kpi)
+            parts.append("<h3>KPI rispetto all'aderenza</h3>")
+            parts.append(_dropdown("tr", [cmp.kpis[k].label for k in ks],
+                                   [fig(plots.kpi_vs_mu(cmp, k, x, trend["tests"]))
+                                    + fig(plots.kpi_vs_mu(cmp, k, x, trend["tests"], y="rel")) for k in ks]))
+        done += 1
     if "maneuvers" in sections and maneuvers:
         parts.append(f"<h2 id='maneuvers'>Singole manovre</h2>"
                      "<p class='muted'>Per ogni manovra: matrice KPI (Δ% colorato: blu = migliora, rosso = "
@@ -320,9 +363,10 @@ def full_report(cmp: an.Comparison, level: str = "cluster", sections=("heat_clus
             f"<li><b>{html.escape(c)}</b>: " + ", ".join(f"<a href='#man{i}'>{html.escape(m)}</a>" for i, m in ms)
             + "</li>" for c, ms in by_cl.items()) + "</ul></div>")
         for i, m in enumerate(maneuvers):
-            step(0.25 + 0.75 * i / len(maneuvers), m)
+            step(0.3 + 0.7 * i / len(maneuvers), m)
             parts.append(f"<section class='man' id='man{i}'><h3>{html.escape(m)} "
-                         f"<span class='muted'>· {html.escape(tests.loc[m, 'subcluster'])}</span></h3>")
+                         f"<span class='muted'>· {html.escape(tests.loc[m, 'subcluster'])} · "
+                         f"{html.escape(tests.loc[m, 'aderenza'])}</span></h3>")
             parts.append(maneuver_matrix_html(cmp, m, hide_zero))
             entry = ts.get(m)
             if entry:

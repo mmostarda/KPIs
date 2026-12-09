@@ -10,7 +10,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from .analysis import Comparison
-from .clusters import sort_key
+from .clusters import LEVELS, sort_key
 
 # due colori ben distinguibili anche per daltonici (blu / arancio)
 COLORS = ("#2F6DB5", "#E07B26")
@@ -161,8 +161,8 @@ def delta_heatmap(cmp: Comparison, level: str = "cluster", kpis: list[str] | Non
     # con i nomi lunghi le etichette ruotate vanno sotto, altrimenti coprono il titolo
     fig.update_xaxes(side="bottom" if named else "top", tickangle=-45 if named else 0, automargin=True)
     fig.update_yaxes(autorange="reversed")
-    return _layout(fig, f"Mediana Δ% per cluster e KPI ({cmp.b.name} rispetto a {cmp.a.name}; "
-                        "vuoto = KPI costante/assente" + ("; ↓/↑ = più basso/alto è meglio" if any_dir else "") + ")", (260 if named else 120) + 42 * len(groups))
+    return _layout(fig, f"Mediana Δ% per {LEVELS.get(level, level).lower()} e KPI ({cmp.b.name} rispetto a "
+                        f"{cmp.a.name}; vuoto = KPI costante/assente" + ("; ↓/↑ = più basso/alto è meglio" if any_dir else "") + ")", (260 if named else 120) + 42 * len(groups))
 
 
 def delta_heatmap_runs(cmp: Comparison, level: str = "cluster", groups: list[str] | None = None,
@@ -213,19 +213,26 @@ def delta_heatmap_runs(cmp: Comparison, level: str = "cluster", groups: list[str
     named = any(cmp.kpis[k].name != k for k in cols)
     fig.update_xaxes(side="bottom" if named else "top", tickangle=-45 if named else 0, automargin=True)
     fig.update_yaxes(autorange="reversed", automargin=True, tickfont=dict(size=11))
-    return _layout(fig, f"Δ% run per run ({b} rispetto a {a}; vuoto = KPI costante nel cluster)",
+    return _layout(fig, f"Δ% run per run, righe per {LEVELS.get(level, level).lower()} ({b} rispetto a {a}; "
+                        "vuoto = KPI costante nel gruppo)",
                    (260 if named else 130) + 24 * len(rows))
 
 
-def maneuver_delta(cmp: Comparison, test: str, kpis: list[str] | None = None) -> go.Figure:
-    """Singola manovra: Δ% di ogni KPI (barre orizzontali ordinate) con i valori nei tooltip."""
+def maneuver_delta(cmp: Comparison, test: str, kpis: list[str] | None = None, by_kpi_order: bool = False
+                   ) -> go.Figure:
+    """Singola manovra: Δ% di ogni KPI (barre orizzontali) con i valori nei tooltip.
+    by_kpi_order: barre nell'ordine dei KPI (cmp.kpis) invece che dalla differenza più grande."""
     p = cmp.paired[cmp.paired.TestName == test]
     if kpis:
         p = p[p.kpi.isin(kpis)]
     p = p[(p.va != 0) | (p.vb != 0)].copy()
     if p.empty:
         return _empty(f"Nessun KPI non nullo per {test}")
-    p = p.sort_values("rel", key=np.abs)
+    if by_kpi_order:
+        pos = {k: i for i, k in enumerate(cmp.kpis)}
+        p = p.sort_values("kpi", key=lambda c: c.map(pos), ascending=False)   # il primo KPI in alto
+    else:
+        p = p.sort_values("rel", key=np.abs)
     p["label"] = p.kpi.map(lambda k: _trim(cmp.kpis[k].label, 45) + _arrow(cmp.kpis[k]))
     # blu = miglioramento (o diminuzione se la direzione non è definita), rosso = peggioramento / aumento
     colors = [WORSE if r * direction_sign(cmp.kpis[k]) > 0 else BETTER for k, r in zip(p.kpi, p.rel)]
@@ -254,6 +261,71 @@ def maneuver_values(cmp: Comparison, test: str, kpi: str, siblings: bool = True)
                              hovertemplate="%{x}<br>" + name + ": %{y:.4g}<extra></extra>"))
     fig.update_layout(barmode="group")
     return _layout(fig, f"{cmp.kpis[kpi].label} — manovre di {sub} (bordo nero = {test})", 380)
+
+
+def kpi_vs_mu(cmp: Comparison, kpi: str, x: str = "mu2", tests=None, y: str = "values") -> go.Figure:
+    """Un KPI in funzione dell'aderenza: punti di ogni manovra (A blu, B arancio) e linea delle mediane
+    per livello di aderenza. y="rel": Δ% di B rispetto ad A invece dei valori."""
+    from .analysis import MU_X, mu_values
+    d = mu_values(cmp, x, tests)
+    d = d[d.kpi == kpi]
+    info = cmp.kpis[kpi]
+    if d.empty:
+        return _empty(f"Nessuna manovra con l'aderenza nel nome per {info.label}")
+    a, b = cmp.labels
+    levels = np.sort(d.x.unique())
+    span = float(levels.max() - levels.min()) if len(levels) > 1 else 1.0
+    jit = 0.012 * span
+    fig = go.Figure()
+    series = [(a, "va", COLORS[0], -jit), (b, "vb", COLORS[1], jit)] if y == "values" else \
+        [("Δ%", "rel", "#555555", 0.0)]
+    for name, col, color, dx in series:
+        vals = d[col] * (100 if col == "rel" else 1)
+        fig.add_trace(go.Scatter(
+            x=d.x + dx, y=vals, mode="markers", name=name, legendgroup=name,
+            marker=dict(color=color, size=8, opacity=0.75, line=dict(width=0.5, color="white")),
+            customdata=np.c_[d.TestName, d.subcluster],
+            hovertemplate="%{customdata[0]}<br>%{customdata[1]}<br>" + MU_X[x] + ": %{x:.2f}<br>" + name
+                          + ": %{y:.4g}" + ("%" if col == "rel" else "") + "<extra></extra>"))
+        med = vals.groupby(d.x).median()
+        fig.add_trace(go.Scatter(x=med.index, y=med.values, mode="lines+markers", name=f"mediana {name}",
+                                 legendgroup=name, line=dict(color=color, width=2.5),
+                                 marker=dict(symbol="diamond", size=10, color=color),
+                                 hovertemplate=MU_X[x] + ": %{x:.2f}<br>mediana " + name + ": %{y:.4g}<extra></extra>"))
+    if y != "values":
+        fig.add_hline(y=0, line_color="gray", line_width=1)
+        fig.update_yaxes(ticksuffix="%", title=f"Δ% {b} rispetto a {a}")
+    else:
+        fig.update_yaxes(title=_trim(info.label, 40) + _arrow(info))
+    fig.update_xaxes(title=MU_X[x], tickvals=levels, gridcolor=GRID)
+    n = d.TestName.nunique()
+    return _layout(fig, f"{info.label}{_arrow(info)} rispetto all'aderenza — {n} manovre", 420)
+
+
+def trend_bars(cmp: Comparison, table: pd.DataFrame, x: str = "mu2", min_levels: int = 2) -> go.Figure:
+    """Correlazione di rango (Spearman) tra aderenza e KPI: una barra per A, B e Δ%, KPI nell'ordine scelto."""
+    from .analysis import MU_X
+    t = table[table.livelli_mu >= min_levels]
+    if t.empty:
+        return _empty("Servono manovre con almeno due aderenze diverse")
+    pos = {k: i for i, k in enumerate(cmp.kpis)}
+    t = t.sort_values("kpi", key=lambda c: c.map(pos))
+    labels = [_trim(cmp.kpis[k].label, 28) + _arrow(cmp.kpis[k]) for k in t.kpi]
+    a, b = cmp.labels
+    fig = go.Figure()
+    for name, col, color in ((a, "rho_A", COLORS[0]), (b, "rho_B", COLORS[1]), ("Δ%", "rho_delta", "#888888")):
+        fig.add_trace(go.Bar(x=labels, y=t[col], name=f"ρ {name}", marker_color=color,
+                             customdata=t[["n", "livelli_mu"]].to_numpy(),
+                             hovertemplate="%{x}<br>ρ " + name + ": %{y:+.2f}<br>%{customdata[0]} manovre, "
+                                           "%{customdata[1]} livelli di µ<extra></extra>"))
+    fig.update_layout(barmode="group")
+    for yv in (-0.7, 0.7):
+        fig.add_hline(y=yv, line_dash="dot", line_color="gray", line_width=1)
+    fig.update_yaxes(range=[-1.05, 1.05], title="ρ di Spearman")
+    named = any(cmp.kpis[k].name != k for k in t.kpi)
+    fig.update_xaxes(tickangle=-45 if named else 0, automargin=True)
+    return _layout(fig, f"Trend dei KPI con {MU_X[x]} (ρ = +1 cresce sempre con µ, −1 cala sempre; "
+                        "linee a ±0.7 = trend marcato)", 460 if named else 380)
 
 
 def _empty(msg: str) -> go.Figure:

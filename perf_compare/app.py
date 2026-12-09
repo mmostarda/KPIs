@@ -10,6 +10,7 @@ import io
 import sys
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 
 HERE = Path(__file__).resolve().parent
@@ -19,7 +20,7 @@ from perfcompare import analysis as an  # noqa: E402
 from perfcompare import defaults, plots  # noqa: E402
 from perfcompare import calc, folders  # noqa: E402
 from perfcompare import settings_store as store  # noqa: E402
-from perfcompare.clusters import sort_key  # noqa: E402
+from perfcompare.clusters import LEVELS, sort_key  # noqa: E402
 from perfcompare.matfiles import MatError, merge as merge_mats, read_mat  # noqa: E402
 from perfcompare.loader import read_mapping, read_perftable, short_name, write_mapping_template  # noqa: E402
 from perfcompare.report import REPORT_SECTIONS, build_html, full_report, timeseries_report, to_excel_bytes  # noqa: E402
@@ -196,8 +197,9 @@ with st.sidebar:
                "Senza mapping si usano i codici (A, B, C…).")
 
     st.header("3 · Opzioni")
-    level = st.radio("Raggruppa per", ["cluster", "subcluster"],
-                     format_func={"cluster": "Cluster", "subcluster": "Sotto-cluster (Jump/Split/Uniform)"}.get)
+    level = st.radio("Raggruppa per", list(LEVELS), format_func=LEVELS.get, key="level",
+                     help="Aderenza = numeri nel nome del test (es. Mu02to04 → µ 0.2 → 0.4). "
+                          "Jump positive = la seconda aderenza è maggiore della prima, Jump negative il contrario.")
     only_common = st.checkbox("Solo manovre valide in entrambi i file", value=True,
                               help="Se un test è rosso (o manca) in un file, viene tolto anche dall'altro.")
 
@@ -222,6 +224,7 @@ cmp_full = an.build_comparison(copy.deepcopy(ta), copy.deepcopy(tb), mapping, on
 # --------------------------------------------------------------------------------------------
 
 all_codes = list(cmp_full.kpis)
+ORDER_BASES = {"file": "Come nel file (o nel mapping)", "rappr": "Dal più rappresentativo", "nome": "Alfabetico"}
 const = an.constant_kpis(cmp_full)
 no_const = [k for k in all_codes if k not in const]
 if st.session_state.get("kpi_sig") != tuple(all_codes):
@@ -230,6 +233,13 @@ if st.session_state.get("kpi_sig") != tuple(all_codes):
     _start = store.startup("kpi_filter")
     _codes = [k for k in all_codes if _start and k in set(_start[1].get("kpis", []))]
     st.session_state["kpi_sel"] = _codes or no_const or all_codes
+    _ord = (_start[1].get("ordine") if _start else None) or store.last("kpi_order") or {}
+    st.session_state["kpi_ord_base"] = _ord.get("base", "file") if _ord.get("base") in ORDER_BASES else "file"
+    st.session_state["kpi_ord_top"] = [k for k in _ord.get("top", []) if k in set(all_codes)]
+
+
+def _order_state() -> dict:
+    return {"base": st.session_state.get("kpi_ord_base", "file"), "top": list(st.session_state.get("kpi_ord_top", []))}
 
 
 def _set_sel(codes):
@@ -271,6 +281,9 @@ with st.sidebar:
         codes = [k for k in all_codes if k in set(wanted)]
         missing = [k for k in wanted if k not in set(all_codes)]
         st.session_state["kpi_sel"] = codes or st.session_state["kpi_sel"]
+        if values.get("ordine"):
+            st.session_state["kpi_ord_base"] = values["ordine"].get("base", "file")
+            st.session_state["kpi_ord_top"] = [k for k in values["ordine"].get("top", []) if k in set(all_codes)]
         return (f"KPI non presenti in questi file: {', '.join(missing)}." if missing else "") + \
             ("" if codes else " Nessun KPI del preset è presente: filtro invariato.")
 
@@ -280,8 +293,18 @@ with st.sidebar:
 
     preset_ui("kpi_filter", "filtro KPI", describe=_kpi_describe,
               collect=lambda: {"kpis": list(st.session_state["kpi_sel"]),
-                               "nomi": [cmp_full.kpis[k].label for k in st.session_state["kpi_sel"]]},
+                               "nomi": [cmp_full.kpis[k].label for k in st.session_state["kpi_sel"]],
+                               "ordine": _order_state()},
               apply=_apply_kpi_preset)
+
+    st.header("5 · Ordine dei KPI")
+    st.caption("Vale per matrici, tabelle, box plot del report ed Excel.")
+    st.radio("Ordine di base", list(ORDER_BASES), format_func=ORDER_BASES.get, key="kpi_ord_base")
+    st.multiselect("In cima, in quest'ordine", all_codes, key="kpi_ord_top",
+                   format_func=lambda k: cmp_full.kpis[k].label, placeholder="scegli i KPI nell'ordine voluto",
+                   help="I KPI scelti vanno per primi, nell'ordine in cui li selezioni; gli altri seguono "
+                        "l'ordine di base. Per un ordine completo selezionali tutti.")
+    store.set_last("kpi_order", _order_state())
 
 if not st.session_state["kpi_sel"]:
     st.warning("Nessun KPI selezionato: scegline almeno uno nel filtro della barra laterale.")
@@ -291,6 +314,10 @@ A, B = cmp.labels
 stats = an.kpi_stats(cmp, level)
 groups_rank = an.rank_groups(cmp, stats, level)
 glob = an.rank_kpis_global(stats)
+_base = {"file": list(cmp.kpis), "rappr": list(glob.kpi) + [k for k in cmp.kpis if k not in set(glob.kpi)],
+         "nome": sorted(cmp.kpis, key=lambda k: cmp.kpis[k].label.lower())}[st.session_state.get("kpi_ord_base",
+                                                                                                 "file")]
+cmp = an.order_kpis(cmp, list(st.session_state.get("kpi_ord_top", [])) + _base)
 rec = an.recommend_kpis(cmp, stats, level)
 man_rank = an.rank_maneuvers(cmp)
 
@@ -299,7 +326,7 @@ with st.sidebar:
         tpl = io.BytesIO()
         write_mapping_template(list(cmp.kpis), tpl)
         st.download_button("Scarica template mapping", data=tpl.getvalue(), file_name="mapping_KPI_template.xlsx")
-    st.header("5 · Esporta")
+    st.header("6 · Esporta")
     st.download_button("Risultati Excel", data=to_excel_bytes(cmp, level),
                        file_name=f"confronto_{A}_vs_{B}.xlsx")
     if st.button("Prepara report HTML"):
@@ -313,7 +340,7 @@ n_removed = len(set(cmp.a.removed_red) | set(cmp.b.removed_red))
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("Manovre confrontate", int(cmp.tests.paired.sum()))
 m2.metric("Scartate (rosse)", n_removed)
-m3.metric("Cluster" if level == "cluster" else "Sotto-cluster", cmp.tests[level].nunique())
+m3.metric(LEVELS[level], cmp.tests[level].nunique())
 m4.metric("KPI", f"{len(cmp.kpis)} / {len(cmp_full.kpis)}",
           help=f"KPI inclusi dal filtro / totali; {len(glob)} informativi in almeno un cluster")
 
@@ -341,9 +368,11 @@ def group_fmt(g: str) -> str:
     return f"{g}  ({int(r.n_tests)} manovre)"
 
 
-tab_s, tab_k, tab_c, tab_m, tab_t, tab_r, tab_d = st.tabs(
-    ["💡 Suggerimenti", "📦 Per KPI", "🗂️ Per cluster", "🎯 Singola manovra", "📈 Time series", "📄 Report",
-     "📋 Dati e log"])
+GL = LEVELS[level]
+tab_s, tab_k, tab_c, tab_m, tab_mu, tab_t, tab_r, tab_d = st.tabs(
+    ["💡 Suggerimenti", "📦 Per KPI", f"🗂️ Per {GL.lower()}", "🎯 Singola manovra", "📉 Trend aderenza",
+     "📈 Time series", "📄 Report", "📋 Dati e log"])
+TREND_CTX: dict = {"x": "mu2", "tests": None, "scope": "tutte le manovre con l'aderenza nel nome"}
 TS_CTX: dict = {}     # impostazioni correnti del grafico time series (cartelle), per il tab Report
 
 # --------------------------------------------------------------------------------------------
@@ -351,12 +380,13 @@ with tab_s:
     st.subheader("Cosa guardare")
     for line in an.text_summary(cmp, level):
         st.markdown(f"- {line}")
-    hm_mode = st.radio("Heatmap", ["Per cluster", "Run per run"], horizontal=True, key="hm_mode")
-    if hm_mode == "Per cluster":
+    hm_mode = st.radio("Heatmap", ["Per gruppo", "Run per run"], horizontal=True, key="hm_mode",
+                       format_func=lambda m: f"Per {GL.lower()}" if m == "Per gruppo" else m)
+    if hm_mode == "Per gruppo":
         st.plotly_chart(plots.delta_heatmap(cmp, level, stats=stats), width="stretch", config=PLOT_CFG)
     else:
         h1, h2, h3 = st.columns([3, 1, 1])
-        hm_groups = h1.multiselect("Cluster da mostrare", sorted(cmp.tests[level].unique(), key=sort_key),
+        hm_groups = h1.multiselect(f"{GL} da mostrare", sorted(cmp.tests[level].unique(), key=sort_key),
                                    default=sorted(cmp.tests[level].unique(), key=sort_key), key=f"hm_g_{level}")
         hm_inf = h2.checkbox("Solo KPI che variano", value=True,
                              help="Lascia vuote le celle dei KPI costanti in quel cluster")
@@ -370,7 +400,7 @@ with tab_s:
                "Celle vuote: KPI costante o assente nel cluster.")
     c1, c2 = st.columns(2)
     with c1:
-        st.markdown("**Cluster, dal più rappresentativo**")
+        st.markdown(f"**{GL}: dal più rappresentativo**")
         st.dataframe(groups_rank, hide_index=True, width="stretch",
                      column_config={"mediana_abs_rel": st.column_config.NumberColumn("mediana |Δ%|", format="percent"),
                                     "score": st.column_config.ProgressColumn("punteggio", format="%.3f", min_value=0,
@@ -381,7 +411,7 @@ with tab_s:
                      column_config={"score": st.column_config.ProgressColumn(
                          "punteggio", format="%.3f", min_value=0, max_value=float(glob.score.max() or 1))})
     with c2:
-        st.markdown("**KPI consigliati per cluster** (senza i ridondanti, |r| ≥ 0.95)")
+        st.markdown(f"**KPI consigliati per {GL.lower()}** (senza i ridondanti, |r| ≥ 0.95)")
         if len(rec):
             st.dataframe(an.with_kpi_names(rec[["group", "rank", "kpi", "n", "median_rel", "n_up", "n_down",
                                                 "p_sign", "score", "verdict"]], cmp), hide_index=True, width="stretch",
@@ -405,7 +435,7 @@ with tab_k:
     kpi = c1.selectbox("KPI (ordinati dal più rappresentativo, ⭐ = consigliati)", pool, format_func=kpi_fmt)
     avail = [g for g in groups_sorted()
              if not stats[(stats.group == g) & (stats.kpi == kpi) & stats.informative].empty]
-    sel_g = c2.multiselect("Cluster (preselezionati quelli dove il KPI varia)", sorted(cmp.tests[level].unique(),
+    sel_g = c2.multiselect(f"{GL} (preselezionati quelli dove il KPI varia)", sorted(cmp.tests[level].unique(),
                            key=sort_key), default=sorted(avail, key=sort_key), format_func=group_fmt)
     st.plotly_chart(plots.box_kpi_by_group(cmp, kpi, sel_g, level), width="stretch", config=PLOT_CFG)
     s = stats[(stats.kpi == kpi) & stats.group.isin(sel_g)]
@@ -418,7 +448,7 @@ with tab_k:
 # --------------------------------------------------------------------------------------------
 with tab_c:
     c1, c2, c3 = st.columns([2, 3, 1])
-    grp = c1.selectbox("Cluster (dal più rappresentativo)", groups_sorted(), format_func=group_fmt)
+    grp = c1.selectbox(f"{GL} (dal più rappresentativo)", groups_sorted(), format_func=group_fmt)
     gs = stats[stats.group == grp].sort_values("score", ascending=False)
     inf = gs[gs.informative].kpi.tolist()
     top = rec[rec.group == grp].kpi.tolist() if len(rec) else []
@@ -430,7 +460,7 @@ with tab_c:
     else:
         chosen = c2.multiselect("KPI", kpis_sorted, default=top or inf[:5], format_func=kpi_fmt)
     tests_in = cmp.tests.index[cmp.tests[level] == grp].tolist()
-    sel_t = c2.multiselect("Manovre del cluster", tests_in, default=tests_in, key=f"tsel_{grp}")
+    sel_t = c2.multiselect("Manovre del gruppo", tests_in, default=tests_in, key=f"tsel_{grp}")
     ncols = c3.slider("Colonne", 2, 6, 4)
     if len(tests_in) < an.MIN_N_GOOD:
         st.warning(f"Solo {len(tests_in)} manovre: il box plot è poco significativo, guarda anche la vista "
@@ -445,26 +475,70 @@ with tab_c:
 # --------------------------------------------------------------------------------------------
 with tab_m:
     c1, c2 = st.columns(2)
-    flt = c1.selectbox("Filtra per cluster", ["(tutti)"] + groups_sorted())
+    flt = c1.selectbox(f"Filtra per {GL.lower()}", ["(tutti)"] + groups_sorted())
     order = man_rank.TestName.tolist() + [t for t in cmp.tests.index if t not in set(man_rank.TestName)]
     cand = [t for t in order if flt == "(tutti)" or cmp.tests.loc[t, level] == flt]
     mr = man_rank.set_index("TestName")
     test = c2.selectbox("Manovra (dalla più diversa)", cand, format_func=lambda t: (
         f"{t}  (mediana |Δ%| {mr.loc[t, 'mediana_abs_rel']:.1%})" if t in mr.index else t))
-    only_inf = st.checkbox("Solo KPI informativi per questo cluster", value=True)
+    o1, o2 = st.columns(2)
+    only_inf = o1.checkbox("Solo KPI informativi per questo gruppo", value=True)
+    by_order = o2.radio("Ordine", ["Ordine dei KPI scelto", "Dalla differenza più grande"], horizontal=True,
+                        key="m_order") == "Ordine dei KPI scelto"
     gstats = stats[(stats.group == cmp.tests.loc[test, level]) & stats.informative]
     kp = gstats.kpi.tolist() if only_inf else None
-    st.plotly_chart(plots.maneuver_delta(cmp, test, kp), width="stretch", config=PLOT_CFG)
+    st.caption(f"{cmp.tests.loc[test, 'subcluster']} · {cmp.tests.loc[test, 'aderenza']}")
+    st.plotly_chart(plots.maneuver_delta(cmp, test, kp, by_kpi_order=by_order), width="stretch", config=PLOT_CFG)
     p = cmp.paired[cmp.paired.TestName == test]
     if kp:
         p = p[p.kpi.isin(kp)]
-    p = p.assign(KPI=p.kpi.map(lambda k: cmp.kpis[k].label)).sort_values("rel", key=abs, ascending=False)
+    _pos = {k: i for i, k in enumerate(cmp.kpis)}
+    p = p.assign(KPI=p.kpi.map(lambda k: cmp.kpis[k].label))
+    p = p.sort_values("kpi", key=lambda c: c.map(_pos)) if by_order else p.sort_values("rel", key=abs, ascending=False)
     k_det = st.selectbox("Dettaglio KPI: confronto con le altre manovre dello stesso sotto-cluster", p.kpi.tolist(),
                          format_func=lambda k: cmp.kpis[k].label)
     if k_det:
         st.plotly_chart(plots.maneuver_values(cmp, test, k_det), width="stretch", config=PLOT_CFG)
     st.dataframe(p[["KPI", "va", "vb", "delta", "rel"]], hide_index=True, width="stretch",
                  column_config={"va": A, "vb": B, "rel": st.column_config.NumberColumn("Δ%", format="percent")})
+
+# --------------------------------------------------------------------------------------------
+with tab_mu:
+    mu_tests = cmp.tests[cmp.tests.paired & cmp.tests.mu1.notna()]
+    if mu_tests.empty:
+        st.info("Nessuna manovra con le aderenze nel nome (es. ..._Mu02to04_...).")
+    else:
+        st.markdown("Come cambiano i KPI con l'aderenza (numeri nel nome: `Mu02to04` → µ1 = 0.2, µ2 = 0.4). "
+                    "Conviene restringere a un tipo di manovra, perché manovre diverse hanno valori diversi.")
+        subs = sorted(mu_tests.subcluster.unique(), key=sort_key)
+        t1, t2, t3 = st.columns([3, 1.3, 1.3])
+        st.session_state.setdefault("tr_groups", [])
+        st.session_state["tr_groups"] = [g for g in st.session_state["tr_groups"] if g in subs]
+        tr_groups = t1.multiselect("Manovre (sotto-cluster)", subs, key="tr_groups", placeholder="tutte",
+                                   format_func=lambda g: f"{g} ({int((mu_tests.subcluster == g).sum())})")
+        tr_x = t2.radio("Asse x", list(an.MU_X), format_func=an.MU_X.get, key="tr_x")
+        tr_min = t3.number_input("Livelli di µ minimi", 2, 6, 3, key="tr_min",
+                                 help="KPI mostrati nel grafico dei trend solo se le manovre coprono almeno "
+                                      "questi valori diversi di aderenza")
+        tr_tests = mu_tests.index[mu_tests.subcluster.isin(tr_groups)].tolist() if tr_groups else None
+        TREND_CTX.update(x=tr_x, tests=tr_tests, scope=", ".join(tr_groups) if tr_groups else
+                         "tutte le manovre con l'aderenza nel nome")
+        tt = an.trend_table(cmp, tr_x, tr_tests)
+        st.plotly_chart(plots.trend_bars(cmp, tt, tr_x, min_levels=tr_min), width="stretch", config=PLOT_CFG)
+        st.caption("ρ = correlazione di rango di Spearman tra aderenza e KPI (+1 il KPI cresce sempre con µ, −1 "
+                   "cala sempre). ρ Δ% dice se la differenza tra " + B + " e " + A + " dipende dall'aderenza. "
+                   "Con poche manovre ρ è indicativo.")
+        tts = tt.sort_values("trend", ascending=False, na_position="last")
+        if len(tts):
+            k_tr = st.selectbox("KPI (dal trend più marcato)", tts.kpi.tolist(), key="tr_kpi",
+                                format_func=lambda k: f"{cmp.kpis[k].label}  (ρ max {tts.set_index('kpi').trend[k]:.2f})"
+                                if pd.notna(tts.set_index('kpi').trend[k]) else cmp.kpis[k].label)
+            g1, g2 = st.columns(2)
+            g1.plotly_chart(plots.kpi_vs_mu(cmp, k_tr, tr_x, tr_tests), width="stretch", config=PLOT_CFG)
+            g2.plotly_chart(plots.kpi_vs_mu(cmp, k_tr, tr_x, tr_tests, y="rel"), width="stretch", config=PLOT_CFG)
+            st.dataframe(an.with_kpi_names(tt, cmp), hide_index=True, width="stretch",
+                         column_config={c: st.column_config.NumberColumn(c.replace("rho_", "ρ "), format="%.2f")
+                                        for c in ("rho_A", "rho_B", "rho_delta", "trend")})
 
 # --------------------------------------------------------------------------------------------
 with tab_t:
@@ -890,10 +964,17 @@ def _norm_name(n: str) -> str:
 
 
 with tab_r:
-    st.markdown("Report HTML (funziona offline) con le sezioni scelte qui sotto. Valgono il filtro KPI della "
-                f"barra laterale e il raggruppamento per **{level}**.")
-    st.session_state.setdefault("rep_sections", list(REPORT_SECTIONS))
-    sec = st.multiselect("Sezioni", list(REPORT_SECTIONS), key="rep_sections", format_func=REPORT_SECTIONS.get)
+    st.markdown("Report HTML (funziona offline) con le sezioni scelte qui sotto. Valgono il filtro e l'ordine "
+                "dei KPI della barra laterale.")
+    st.session_state.setdefault("rep_sections", [s for s in REPORT_SECTIONS if s != "box_group"])
+    st.session_state.setdefault("rep_levels", [level])
+    r1, r2 = st.columns(2)
+    sec = r1.multiselect("Sezioni", list(REPORT_SECTIONS), key="rep_sections", format_func=REPORT_SECTIONS.get)
+    rep_levels = r2.multiselect("Raggruppamenti (matrici e box plot ripetuti per ognuno)", list(LEVELS),
+                                key="rep_levels", format_func=LEVELS.get, placeholder="scegline almeno uno")
+    if "trend_mu" in sec:
+        st.caption(f"Trend con l'aderenza: asse x {an.MU_X[TREND_CTX['x']]}, manovre: {TREND_CTX['scope']} "
+                   "(si cambiano nel tab 📉 Trend aderenza).")
     tests_p = cmp.tests[cmp.tests.paired]
     all_man = sorted(tests_p.index, key=lambda t: (sort_key(tests_p.loc[t, "subcluster"]), t))
     man_list: list[str] = []
@@ -902,7 +983,7 @@ with tab_r:
         st.markdown("**Singole manovre**")
         grp_opts = sorted(tests_p[level].unique(), key=sort_key)
         g1, g2 = st.columns([2, 1])
-        rep_groups = g1.multiselect("Cluster" if level == "cluster" else "Sotto-cluster", grp_opts,
+        rep_groups = g1.multiselect(GL, grp_opts,
                                     key="rep_groups", placeholder="tutti")
         hide_zero = g2.checkbox("Nascondi KPI nulli in entrambi", value=True, key="rep_hide0")
         pool = [m for m in all_man if not rep_groups or tests_p.loc[m, level] in rep_groups]
@@ -951,10 +1032,15 @@ with tab_r:
             for m in man_list:
                 ts_figs.setdefault(m, {"fig": None, "notes": ["Log della manovra non trovato nelle cartelle."]})
         base = 0.6 if ts_on else 0.0
-        settings = f"Raggruppamento: {level} · KPI inclusi: {len(cmp.kpis)} di {len(cmp_full.kpis)}"
+        settings = (f"Raggruppamenti: {', '.join(LEVELS[x] for x in rep_levels or [level])} · KPI inclusi: "
+                    f"{len(cmp.kpis)} di {len(cmp_full.kpis)}, ordine: "
+                    f"{ORDER_BASES[st.session_state.get('kpi_ord_base', 'file')]}"
+                    + (" con in cima " + ", ".join(cmp.kpis[k].label for k in st.session_state.get('kpi_ord_top', [])
+                                                   if k in cmp.kpis) if st.session_state.get('kpi_ord_top') else ""))
         if ts_on:
             settings += " · Time series: " + TS_CTX["describe"]
-        html_doc = full_report(cmp, level, sec, maneuvers=man_list, ts=ts_figs or None,
+        html_doc = full_report(cmp, rep_levels or [level], sec, maneuvers=man_list, ts=ts_figs or None,
+                               trend=dict(TREND_CTX),
                                hide_zero=st.session_state.get("rep_hide0", True), settings=settings,
                                progress=lambda f, t: bar.progress(min(base + (1 - base) * f, 1.0), text=t))
         st.session_state["rep_html"] = html_doc.encode("utf-8")

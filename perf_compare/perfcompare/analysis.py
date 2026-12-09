@@ -24,7 +24,7 @@ from math import comb, sqrt
 import numpy as np
 import pandas as pd
 
-from .clusters import classify_index, sort_key
+from .clusters import GROUP_COLS, LEVELS, classify_index, sort_key
 from .loader import KpiInfo, PerfTable, kpi_infos
 
 FLOOR_FRACTION = 0.05      # soglia per Δ% robusto, frazione del P95 di |valore|
@@ -39,7 +39,7 @@ class Comparison:
     a: PerfTable
     b: PerfTable
     kpis: dict[str, KpiInfo]          # codice -> info (ordine delle colonne del file A)
-    tests: pd.DataFrame               # indice TestName: cluster, subcluster, in_a, in_b, paired
+    tests: pd.DataFrame               # indice TestName: GROUP_COLS (cluster, subcluster, aderenza, …), in_a, in_b, paired
     long: pd.DataFrame                # una riga per (test, KPI, file): valori per i box plot
     paired: pd.DataFrame              # una riga per (test, KPI) presente in entrambi: va, vb, delta, rel
     log: list[str] = field(default_factory=list)
@@ -58,6 +58,16 @@ def subset_kpis(cmp: Comparison, codes) -> Comparison:
     return replace(cmp, kpis={k: cmp.kpis[k] for k in keep}, long=cmp.long[cmp.long.kpi.isin(s)],
                    paired=cmp.paired[cmp.paired.kpi.isin(s)],
                    log=cmp.log + [f"Filtro KPI: {len(keep)} KPI inclusi su {len(cmp.kpis)}"])
+
+
+def order_kpis(cmp: Comparison, codes) -> Comparison:
+    """Stesso confronto con i KPI nell'ordine indicato (quelli non elencati in coda, nell'ordine attuale).
+    L'ordine di cmp.kpis è quello di matrici, tabelle e report."""
+    first = [k for k in dict.fromkeys(codes) if k in cmp.kpis]
+    order = first + [k for k in cmp.kpis if k not in set(first)]
+    if order == list(cmp.kpis):
+        return cmp
+    return replace(cmp, kpis={k: cmp.kpis[k] for k in order})
 
 
 def match_kpis(cmp: Comparison, query: str) -> list[str]:
@@ -124,7 +134,7 @@ def build_comparison(a: PerfTable, b: PerfTable, mapping: dict[str, KpiInfo] | N
         m["file"] = t.name
         frames.append(m)
     long = pd.concat(frames, ignore_index=True).dropna(subset=["value"])
-    long = long.join(tests[["cluster", "subcluster"]], on="TestName")
+    long = long.join(tests[GROUP_COLS], on="TestName")
 
     common = tests.index[tests.paired]
     va = a.data.loc[common, codes]
@@ -132,7 +142,7 @@ def build_comparison(a: PerfTable, b: PerfTable, mapping: dict[str, KpiInfo] | N
     pa = va.reset_index().melt(id_vars="TestName", var_name="kpi", value_name="va")
     pb = vb.reset_index().melt(id_vars="TestName", var_name="kpi", value_name="vb")
     paired = pa.merge(pb, on=["TestName", "kpi"]).dropna(subset=["va", "vb"])
-    paired = paired.join(tests[["cluster", "subcluster"]], on="TestName")
+    paired = paired.join(tests[GROUP_COLS], on="TestName")
 
     # soglia per KPI dal P95 dei valori assoluti di entrambi i file
     p95 = long.assign(av=long.value.abs()).groupby("kpi").av.quantile(0.95)
@@ -168,7 +178,7 @@ def _verdict(med: float, info: KpiInfo, b_name: str) -> str:
 
 
 def kpi_stats(cmp: Comparison, level: str = "cluster") -> pd.DataFrame:
-    """Statistiche per (gruppo, KPI). level = 'cluster' o 'subcluster'."""
+    """Statistiche per (gruppo, KPI). level = una chiave di clusters.LEVELS (cluster, subcluster, aderenza…)."""
     rows = []
     vals = cmp.long
     for (grp, kpi), g in cmp.paired.groupby([level, "kpi"], sort=False):
@@ -340,7 +350,7 @@ def text_summary(cmp: Comparison, level: str = "cluster") -> list[str]:
             others = ", ".join(f"{r.group} ({r.n_tests} manovre)" for r in good.iloc[1:3].itertuples())
             lines.append(f"Poi: {others}.")
     thin = groups[groups.n_tests < MIN_N_GOOD]
-    if len(thin):
+    if len(thin) and level != "manovra":
         lines.append("Cluster con meno di 3 manovre (box plot poco significativi, meglio la vista per manovra): "
                      + ", ".join(f"{r.group} ({r.n_tests})" for r in thin.itertuples()) + ".")
     for grp in good.group.tolist()[:3]:
@@ -394,3 +404,48 @@ def maneuver_kpi_table(cmp: Comparison, test: str, hide_zero: bool = True) -> pd
         "va": p.va.to_numpy(), "vb": p.vb.to_numpy(), "delta": p.delta.to_numpy(), "rel": p.rel.to_numpy(),
         "esito": [_verdict(r, cmp.kpis[k], b) for k, r in zip(p.kpi, p.rel)],
     })
+
+
+# --------------------------------------------------------------------------------------------
+# Trend con l'aderenza
+# --------------------------------------------------------------------------------------------
+
+MU_X = {
+    "mu1": "µ1 (prima aderenza)",
+    "mu2": "µ2 (seconda aderenza)",
+    "mu_mean": "µ medio",
+    "dmu": "Δµ = µ2 − µ1",
+}
+
+
+def mu_values(cmp: Comparison, x: str = "mu2", tests=None) -> pd.DataFrame:
+    """Una riga per (test, KPI) appaiato con l'aderenza x, i valori A/B e il Δ%; solo test con aderenza nel nome."""
+    p = cmp.paired.dropna(subset=["mu1", "mu2"])
+    if tests is not None:
+        p = p[p.TestName.isin(set(tests))]
+    xv = {"mu1": p.mu1, "mu2": p.mu2, "mu_mean": (p.mu1 + p.mu2) / 2, "dmu": p.mu2 - p.mu1}[x]
+    return p.assign(x=xv.round(4))
+
+
+def _spearman(x: pd.Series, y: pd.Series) -> float:
+    ok = x.notna() & y.notna()
+    x, y = x[ok], y[ok]
+    if len(x) < 3 or x.nunique() < 2 or y.nunique() < 2:
+        return float("nan")
+    return float(x.rank().corr(y.rank()))
+
+
+def trend_table(cmp: Comparison, x: str = "mu2", tests=None) -> pd.DataFrame:
+    """Per ogni KPI: correlazione di rango (Spearman) tra l'aderenza x e il valore di A, di B e il Δ%.
+    ρ vicino a ±1 = il KPI cresce/cala in modo monotono con l'aderenza; trend = max |ρ| tra A e B."""
+    d = mu_values(cmp, x, tests)
+    rows = []
+    for k in cmp.kpis:
+        g = d[d.kpi == k]
+        if g.empty:
+            continue
+        ra, rb, rr = _spearman(g.x, g.va), _spearman(g.x, g.vb), _spearman(g.x, g.rel)
+        rows.append({"kpi": k, "n": int(g.TestName.nunique()), "livelli_mu": int(g.x.nunique()),
+                     "rho_A": ra, "rho_B": rb, "rho_delta": rr,
+                     "trend": np.nanmax(np.abs([ra, rb])) if np.isfinite([ra, rb]).any() else np.nan})
+    return pd.DataFrame(rows, columns=["kpi", "n", "livelli_mu", "rho_A", "rho_B", "rho_delta", "trend"])

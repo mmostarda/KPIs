@@ -33,14 +33,15 @@ def test_maneuver_table(cmp):
 def test_full_report_sections(cmp):
     mans = list(cmp.tests[cmp.tests.paired].index[:2])
     calls = []
-    html = full_report(cmp, "cluster", list(REPORT_SECTIONS), maneuvers=mans,
+    html = full_report(cmp, ["cluster", "aderenza", "manovra"], list(REPORT_SECTIONS), maneuvers=mans,
                        ts={mans[0]: {"fig": None, "notes": ["nota di prova"]}},
                        progress=lambda f, t: calls.append(f))
-    assert all(f"id='{s}'" in html for s in REPORT_SECTIONS)
+    assert all(f"id='lv-{lv}'" in html for lv in ("cluster", "aderenza", "manovra"))
+    assert "id='trend_mu'" in html and "id='maneuvers'" in html
     assert html.count("<section class='man'") == 2 and "nota di prova" in html
     assert html.count("plotly.js v") <= 2 and calls[-1] == 1.0
     only = full_report(cmp, "cluster", ["maneuvers"], maneuvers=mans[:1])
-    assert "id='heat_cluster'" not in only and only.count("<section class='man'") == 1
+    assert "id='lv-cluster'" not in only and only.count("<section class='man'") == 1
 
 
 def test_app_report_with_timeseries(tmp_path, monkeypatch, cmp):
@@ -61,3 +62,12 @@ def test_app_report_with_timeseries(tmp_path, monkeypatch, cmp):
     html = at.session_state["rep_html"].decode()
     assert html.count("<section class='man'") == 2 and all(m in html for m in mans)
     assert html.count("class=\"plotly-graph-div\"") >= 2 + 2                  # matrici + time series
+
+
+def test_report_follows_kpi_order(cmp):
+    first = list(cmp.kpis)[-1]
+    c2 = an.order_kpis(cmp, [first])
+    test = c2.tests[c2.tests.paired].index[0]
+    assert an.maneuver_kpi_table(c2, test, hide_zero=False).kpi.iloc[0] == first
+    html = full_report(c2, "cluster", ["box_kpi"])
+    assert html.index(f">{c2.kpis[first].label}</option>") < html.index(f">{c2.kpis[list(cmp.kpis)[0]].label}</option>")

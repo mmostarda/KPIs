@@ -38,7 +38,7 @@ def test_scan_and_pair(tmp_path):
     assert [r["maneuver"] for r in rows] == ["CRC_R100", *MANS]                 # ordine per cluster
     r = {x["maneuver"]: x for x in rows}
     assert r["MeshR100_UnMu1to1_V100kph"]["B"] is None and r["CRC_R100"]["A"] is None
-    assert r["MeshR0_JpMu1to02_V100kph"]["subcluster"] == "Longitudinale (MeshR0) · Jump"
+    assert r["MeshR0_JpMu1to02_V100kph"]["subcluster"] == "Longitudinale (MeshR0) · Jump negative"
 
 
 def test_scan_missing(tmp_path):
