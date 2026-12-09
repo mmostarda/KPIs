@@ -68,6 +68,11 @@ oppure `python compare.py --gui`.
   - statistiche `mean`, `std` (N−1, come MATLAB), `rms`, `min`, `max`, `p2p`, con intervallo di tempo facoltativo: `stdAx = std(Ax, 10, 50)` è la deviazione standard di Ax tra t = 10 e t = 50;
   - nuovi segnali: `JerkAx = derivative(Ax)`, `integral(x)`, `lowpass(x, fc)` (Butterworth a fase zero), `movmean(x, finestra_s)`, `abs`, `sqrt`, e aritmetica `+ - * / **` (es. `Axg = Ax / 9.81`, `JerkF = derivative(lowpass(Ax, 10))`).
   I nomi definiti compaiono tra le variabili dei subplot (ƒ) e si plottano normalmente; una statistica è una linea costante. La tabella "Valori statistici" confronta A e B. C'è anche un costruttore guidato (funzione, segnale, intervallo con cursore). I calcoli sono salvati nei preset delle time series. Ogni riga usa il tempo del primo segnale che compare: se combina segnali con tempi diversi (es. `vx + Ax`), gli altri vengono interpolati su quel tempo, con un avviso. Nomi con caratteri speciali: `wheelspeed[1]` → `wheelspeed_1`.
+- **📄 Report.** Crea un unico report HTML (funziona offline) con le sezioni scelte:
+  - **matrice KPI per cluster** (mediana del Δ%) e **run per run** (Δ% di ogni manovra);
+  - **box plot per KPI** (menu a tendina, tutti i cluster) e **per cluster** (KPI informativi);
+  - **singole manovre**: per ogni manovra la matrice KPI (A, B, Δ, Δ% colorato come nelle heatmap, esito) e, se vuoi, il grafico **time series**.
+  Le manovre si filtrano per cluster o si scelgono una per una; nell'indice sono raggruppate per cluster. "Nascondi KPI nulli in entrambi" toglie dalla matrice i KPI che valgono 0 in A e in B. Per le time series serve la sorgente "Cartelle delle manovre" del tab 📈 Time series: il grafico usa le impostazioni e i calcoli correnti, e le manovre della PerfTable sono cercate per nome nelle cartelle (maiuscole, spazi e `-` ignorati). Valgono il filtro KPI e il raggruppamento della barra laterale.
 - **📋 Dati e log.** Contiene i test scartati, la classificazione e i dati appaiati.
 
 **Riga di comando** (crea un report HTML che funziona offline e un Excel in `output/`):

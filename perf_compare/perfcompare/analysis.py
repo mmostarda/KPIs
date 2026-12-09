@@ -376,3 +376,21 @@ def text_summary(cmp: Comparison, level: str = "cluster") -> list[str]:
                      + "; ".join(f"{r.TestName} · {r.kpi_label}: {r.va:.4g} → {r.vb:.4g} ({r.rel:+.0%})"
                                  for r in pairs.head(3).itertuples()) + ".")
     return lines
+
+
+def maneuver_kpi_table(cmp: Comparison, test: str, hide_zero: bool = True) -> pd.DataFrame:
+    """Matrice KPI di una manovra: valore A, B, Δ, Δ% ed esito (secondo 'Migliore' del mapping).
+
+    hide_zero: toglie i KPI che valgono 0 in entrambi i file."""
+    p = cmp.paired[cmp.paired.TestName == test]
+    if hide_zero:
+        p = p[(p.va != 0) | (p.vb != 0)]
+    order = {k: i for i, k in enumerate(cmp.kpis)}
+    p = p.assign(_o=p.kpi.map(order)).sort_values("_o")
+    a, b = cmp.labels
+    return pd.DataFrame({
+        "kpi": p.kpi.to_numpy(),
+        "KPI": [cmp.kpis[k].label for k in p.kpi],
+        "va": p.va.to_numpy(), "vb": p.vb.to_numpy(), "delta": p.delta.to_numpy(), "rel": p.rel.to_numpy(),
+        "esito": [_verdict(r, cmp.kpis[k], b) for k, r in zip(p.kpi, p.rel)],
+    })

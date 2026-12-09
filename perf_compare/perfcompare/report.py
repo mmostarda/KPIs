@@ -189,3 +189,148 @@ def timeseries_report(sections: list[dict], a: str, b: str, sources: tuple[str, 
             first = False
     parts.append("</main></body></html>")
     return "".join(parts)
+
+
+# --------------------------------------------------------------------------------------------
+# Report completo dalla GUI: matrici, box plot, singole manovre (matrice KPI + time series)
+# --------------------------------------------------------------------------------------------
+
+REPORT_SECTIONS = {
+    "heat_cluster": "Matrice KPI per cluster (mediana Δ%)",
+    "heat_runs": "Matrice KPI run per run (Δ% di ogni manovra)",
+    "box_kpi": "Box plot per KPI (tutti i cluster)",
+    "box_cluster": "Box plot per cluster (KPI informativi)",
+    "maneuvers": "Singole manovre: matrice KPI",
+}
+
+
+def _rgba(hex_color: str, a: float) -> str:
+    h = hex_color.lstrip("#")
+    return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{a:.2f})"
+
+
+def maneuver_matrix_html(cmp: an.Comparison, test: str, hide_zero: bool = True, full_scale: float = 0.2) -> str:
+    """Tabella HTML della matrice KPI di una manovra; la cella Δ% è colorata come nelle heatmap
+    (blu = migliora secondo 'Migliore', rosso = peggiora; senza direzione blu = diminuisce, rosso = aumenta)."""
+    t = an.maneuver_kpi_table(cmp, test, hide_zero)
+    if t.empty:
+        return "<p class='muted'>Nessun KPI per questa manovra.</p>"
+    a, b = cmp.labels
+    rows = []
+    for r in t.itertuples():
+        info = cmp.kpis[r.kpi]
+        sgn = r.rel * plots.direction_sign(info)
+        alpha = 0.0 if abs(r.rel) < an.NOISE_REL else min(abs(r.rel) / full_scale, 1.0) * 0.85
+        bg = _rgba(plots.WORSE if sgn > 0 else plots.BETTER, alpha) if alpha else "transparent"
+        fg = "#fff" if alpha > 0.5 else "inherit"
+        arrow = plots._arrow(info)
+        rows.append(f"<tr><td>{html.escape(r.KPI + arrow)}</td><td class='n'>{r.va:.4g}</td><td class='n'>{r.vb:.4g}</td>"
+                    f"<td class='n'>{r.delta:+.4g}</td>"
+                    f"<td class='n' style='background:{bg};color:{fg}'>{r.rel:+.1%}</td>"
+                    f"<td>{html.escape(r.esito)}</td></tr>")
+    return ("<div class='tw'><table class='mx'><thead><tr><th>KPI</th>"
+            f"<th class='n'>{html.escape(a)}</th><th class='n'>{html.escape(b)}</th><th class='n'>Δ</th>"
+            "<th class='n'>Δ%</th><th>esito</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>")
+
+
+_CSS_EXTRA = """
+td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+table.mx { width:auto; min-width:min(100%, 720px); } table.mx td { padding:3px 10px; } .man { margin-top:36px; }
+.toc li { margin:2px 0; } .toc a { color:var(--acc); }
+"""
+
+
+def full_report(cmp: an.Comparison, level: str = "cluster", sections=("heat_cluster", "heat_runs", "box_kpi",
+                "maneuvers"), maneuvers: list[str] | None = None, ts: dict[str, dict] | None = None,
+                hide_zero: bool = True, settings: str = "", progress=None) -> str:
+    """Report HTML (offline) con le sezioni scelte.
+
+    maneuvers: manovre della sezione "Singole manovre" (default: tutte quelle confrontate).
+    ts: per manovra {"fig": figura time series o None, "notes": [testo]} (facoltativo).
+    progress: funzione (frazione, testo) chiamata durante la costruzione."""
+    a, b = cmp.labels
+    sections = [s for s in REPORT_SECTIONS if s in set(sections)]
+    stats = an.kpi_stats(cmp, level)
+    tests = cmp.tests[cmp.tests.paired]
+    if maneuvers is None:
+        maneuvers = sorted(tests.index, key=lambda t: (sort_key(tests.loc[t, "subcluster"]), t))
+    maneuvers = [m for m in maneuvers if m in tests.index]
+    ts = ts or {}
+
+    def step(f, txt):
+        if progress:
+            progress(f, txt)
+
+    nav = {"heat_cluster": "Matrice per cluster", "heat_runs": "Matrice run per run", "box_kpi": "Box plot per KPI",
+           "box_cluster": "Box plot per cluster", "maneuvers": "Singole manovre"}
+    parts = [f"<!doctype html><html lang='it'><head><meta charset='utf-8'>"
+             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
+             f"<title>Report {html.escape(a)} vs {html.escape(b)}</title><style>{_CSS}{_CSS_EXTRA}</style></head>"
+             "<body><main>",
+             f"<h1>Report: {html.escape(a)} vs {html.escape(b)}</h1>",
+             f"<p class='muted'>{html.escape(cmp.a.source)}<br>{html.escape(cmp.b.source)}<br>"
+             f"{int(cmp.tests.paired.sum())} manovre confrontate · {len(cmp.kpis)} KPI"
+             + (f"<br>{html.escape(settings)}" if settings else "") + "</p>",
+             "<nav>" + "".join(f"<a href='#{s}'>{nav[s]}</a>" for s in sections) + "</nav>"]
+    first = True
+
+    def fig(f):
+        nonlocal first
+        out = _fig(f, first=first)
+        first = False
+        return out
+
+    if "heat_cluster" in sections:
+        step(0.02, "Matrice per cluster")
+        parts += [f"<h2 id='heat_cluster'>{REPORT_SECTIONS['heat_cluster']}</h2>",
+                  fig(plots.delta_heatmap(cmp, level, stats=stats))]
+    if "heat_runs" in sections:
+        step(0.05, "Matrice run per run")
+        parts += [f"<h2 id='heat_runs'>{REPORT_SECTIONS['heat_runs']}</h2>",
+                  fig(plots.delta_heatmap_runs(cmp, level, stats=stats))]
+    if "box_kpi" in sections:
+        step(0.1, "Box plot per KPI")
+        glob = an.rank_kpis_global(stats)
+        order = list(glob.kpi) + [k for k in cmp.kpis if k not in set(glob.kpi)]
+        parts.append(f"<h2 id='box_kpi'>{REPORT_SECTIONS['box_kpi']}</h2>"
+                     "<p class='muted'>KPI ordinati dal più rappresentativo. Passa sui punti per vedere la manovra.</p>"
+                     "<select onchange=\"document.querySelectorAll('.kfig').forEach(e=>e.style.display="
+                     "e.id==='k-'+this.value?'block':'none');window.dispatchEvent(new Event('resize'))\">"
+                     + "".join(f"<option value='{i}'>{html.escape(cmp.kpis[k].label)}</option>"
+                               for i, k in enumerate(order)) + "</select>")
+        for i, k in enumerate(order):
+            parts.append(f"<div class='kfig' id='k-{i}' style='display:{'block' if i == 0 else 'none'}'>"
+                         + fig(plots.box_kpi_by_group(cmp, k, level=level)) + "</div>")
+    if "box_cluster" in sections:
+        step(0.2, "Box plot per cluster")
+        parts.append(f"<h2 id='box_cluster'>{REPORT_SECTIONS['box_cluster']}</h2>")
+        for grp in sorted(stats.group.unique(), key=sort_key):
+            s = stats[(stats.group == grp) & stats.informative].sort_values("score", ascending=False)
+            if len(s):
+                parts.append(fig(plots.box_group_kpis(cmp, grp, s.kpi.tolist(), level=level)))
+    if "maneuvers" in sections and maneuvers:
+        parts.append(f"<h2 id='maneuvers'>Singole manovre</h2>"
+                     "<p class='muted'>Per ogni manovra: matrice KPI (Δ% colorato: blu = migliora, rosso = "
+                     "peggiora secondo il mapping; senza direzione blu = diminuisce, rosso = aumenta)"
+                     + (" e time series" if ts else "") + ".</p>")
+        by_cl: dict[str, list[tuple[int, str]]] = {}
+        for i, m in enumerate(maneuvers):
+            by_cl.setdefault(tests.loc[m, "subcluster"], []).append((i, m))
+        parts.append("<div class='card'><ul class='toc'>" + "".join(
+            f"<li><b>{html.escape(c)}</b>: " + ", ".join(f"<a href='#man{i}'>{html.escape(m)}</a>" for i, m in ms)
+            + "</li>" for c, ms in by_cl.items()) + "</ul></div>")
+        for i, m in enumerate(maneuvers):
+            step(0.25 + 0.75 * i / len(maneuvers), m)
+            parts.append(f"<section class='man' id='man{i}'><h3>{html.escape(m)} "
+                         f"<span class='muted'>· {html.escape(tests.loc[m, 'subcluster'])}</span></h3>")
+            parts.append(maneuver_matrix_html(cmp, m, hide_zero))
+            entry = ts.get(m)
+            if entry:
+                for n in entry.get("notes", []):
+                    parts.append(f"<p class='muted'>{html.escape(n)}</p>")
+                if entry.get("fig") is not None:
+                    parts.append(fig(entry["fig"]))
+            parts.append("<p><a href='#maneuvers'>↑ indice manovre</a></p></section>")
+    parts.append("</main></body></html>")
+    step(1.0, "Fatto")
+    return "\n".join(parts)

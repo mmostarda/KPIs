@@ -22,7 +22,7 @@ from perfcompare import settings_store as store  # noqa: E402
 from perfcompare.clusters import sort_key  # noqa: E402
 from perfcompare.matfiles import MatError, merge as merge_mats, read_mat  # noqa: E402
 from perfcompare.loader import read_mapping, read_perftable, short_name, write_mapping_template  # noqa: E402
-from perfcompare.report import build_html, timeseries_report, to_excel_bytes  # noqa: E402
+from perfcompare.report import REPORT_SECTIONS, build_html, full_report, timeseries_report, to_excel_bytes  # noqa: E402
 
 st.set_page_config(page_title="Confronto PerfTable", page_icon="📦", layout="wide")
 PLOT_CFG = {"displaylogo": False, "toImageButtonOptions": {"format": "png", "scale": 2}}
@@ -341,8 +341,10 @@ def group_fmt(g: str) -> str:
     return f"{g}  ({int(r.n_tests)} manovre)"
 
 
-tab_s, tab_k, tab_c, tab_m, tab_t, tab_d = st.tabs(
-    ["💡 Suggerimenti", "📦 Per KPI", "🗂️ Per cluster", "🎯 Singola manovra", "📈 Time series", "📋 Dati e log"])
+tab_s, tab_k, tab_c, tab_m, tab_t, tab_r, tab_d = st.tabs(
+    ["💡 Suggerimenti", "📦 Per KPI", "🗂️ Per cluster", "🎯 Singola manovra", "📈 Time series", "📄 Report",
+     "📋 Dati e log"])
+TS_CTX: dict = {}     # impostazioni correnti del grafico time series (cartelle), per il tab Report
 
 # --------------------------------------------------------------------------------------------
 with tab_s:
@@ -822,6 +824,9 @@ with tab_t:
                 new_want = [v if v not in allv else queue.pop(0) for v in new_want]
                 st.session_state[wkey] = new_want + [v for v in vars_i if v not in old_want]
             panels.append({"vars": vars_i, "show": show_i})
+        if ts_src == "dir" and rows and mat_tags:
+            TS_CTX.update(rows=rows, tags=mat_tags, panels=panels, shared=shared, h=h_pan, cols=n_cols,
+                          calc=st.session_state.get("ts_calc", ""), describe=_ts_describe(_ts_collect()))
         if man_sel:
             st.markdown(f"#### {man_sel}  ·  {folders.classify(man_sel)[1]}")
         st.plotly_chart(plots.timeseries(mats, panels, shared_x=shared, panel_height=h_pan, cols=n_cols),
@@ -877,3 +882,84 @@ with tab_d:
     st.dataframe(cmp.tests.reset_index(), hide_index=True, width="stretch")
     st.markdown("**Dati appaiati (una riga per manovra × KPI)**")
     st.dataframe(an.with_kpi_names(cmp.paired.rename(columns={"va": A, "vb": B}), cmp), hide_index=True, width="stretch")
+
+
+# --------------------------------------------------------------------------------------------
+def _norm_name(n: str) -> str:
+    return "".join("_" if ch in " -." else ch for ch in str(n).strip().lower())
+
+
+with tab_r:
+    st.markdown("Report HTML (funziona offline) con le sezioni scelte qui sotto. Valgono il filtro KPI della "
+                f"barra laterale e il raggruppamento per **{level}**.")
+    st.session_state.setdefault("rep_sections", list(REPORT_SECTIONS))
+    sec = st.multiselect("Sezioni", list(REPORT_SECTIONS), key="rep_sections", format_func=REPORT_SECTIONS.get)
+    tests_p = cmp.tests[cmp.tests.paired]
+    all_man = sorted(tests_p.index, key=lambda t: (sort_key(tests_p.loc[t, "subcluster"]), t))
+    man_list: list[str] = []
+    ts_on = False
+    if "maneuvers" in sec:
+        st.markdown("**Singole manovre**")
+        grp_opts = sorted(tests_p[level].unique(), key=sort_key)
+        g1, g2 = st.columns([2, 1])
+        rep_groups = g1.multiselect("Cluster" if level == "cluster" else "Sotto-cluster", grp_opts,
+                                    key="rep_groups", placeholder="tutti")
+        hide_zero = g2.checkbox("Nascondi KPI nulli in entrambi", value=True, key="rep_hide0")
+        pool = [m for m in all_man if not rep_groups or tests_p.loc[m, level] in rep_groups]
+        st.session_state["rep_mans"] = [m for m in st.session_state.get("rep_mans", []) if m in pool]
+        picked = st.multiselect(f"Manovre ({len(pool)} nel filtro)", pool, key="rep_mans",
+                                placeholder="tutte quelle del filtro")
+        man_list = picked or pool
+        # time series: manovre delle cartelle appaiate per nome alle manovre della PerfTable
+        if TS_CTX:
+            by_name = {r["maneuver"]: r for r in TS_CTX["rows"]}
+            by_norm = {_norm_name(n): r for n, r in by_name.items()}
+            found = {m: by_name.get(m) or by_norm.get(_norm_name(m)) for m in man_list}
+            found = {m: r for m, r in found.items() if r}
+            ts_on = st.checkbox(f"Aggiungi le time series di ogni manovra ({len(found)} di {len(man_list)} "
+                                "trovate nelle cartelle)", value=bool(found), key="rep_ts", disabled=not found,
+                                help="Grafico con le impostazioni e i calcoli correnti del tab Time series.")
+            if ts_on:
+                st.caption("Grafico: " + TS_CTX["describe"])
+        else:
+            st.checkbox("Aggiungi le time series di ogni manovra", value=False, key="rep_ts_off", disabled=True)
+            st.caption("Per aggiungere le time series: nel tab 📈 Time series scegli «Cartelle delle manovre», "
+                       "indica le due cartelle e imposta il grafico.")
+    if not sec:
+        st.info("Scegli almeno una sezione.")
+    elif st.button("Crea report", type="primary", key="rep_btn"):
+        bar = st.progress(0.0, text="Preparazione…")
+        ts_figs: dict[str, dict] = {}
+        if ts_on:
+            for j, (m, r) in enumerate(found.items()):
+                bar.progress(0.6 * j / len(found), text=f"Time series: {m} ({j + 1}/{len(found)})")
+                notes, mm = [], {}
+                for k, lab in (("A", A), ("B", B)):
+                    mm[k] = None
+                    if r[k] is None:
+                        notes.append(f"Log della manovra assente in {lab}.")
+                        continue
+                    mm[k], errs_k = load_maneuver(r[k], lab, TS_CTX["tags"])
+                    notes += errs_k
+                fig = None
+                if any(mm.values()):
+                    fig, errs = folders.maneuver_figure(mm, TS_CTX["panels"], TS_CTX["calc"],
+                                                        shared_x=TS_CTX["shared"], panel_height=TS_CTX["h"],
+                                                        cols=TS_CTX["cols"])
+                    notes += [f"Calcoli: {e}" for e in errs]
+                ts_figs[m] = {"fig": fig, "notes": notes}
+            for m in man_list:
+                ts_figs.setdefault(m, {"fig": None, "notes": ["Log della manovra non trovato nelle cartelle."]})
+        base = 0.6 if ts_on else 0.0
+        settings = f"Raggruppamento: {level} · KPI inclusi: {len(cmp.kpis)} di {len(cmp_full.kpis)}"
+        if ts_on:
+            settings += " · Time series: " + TS_CTX["describe"]
+        html_doc = full_report(cmp, level, sec, maneuvers=man_list, ts=ts_figs or None,
+                               hide_zero=st.session_state.get("rep_hide0", True), settings=settings,
+                               progress=lambda f, t: bar.progress(min(base + (1 - base) * f, 1.0), text=t))
+        st.session_state["rep_html"] = html_doc.encode("utf-8")
+        bar.empty()
+    if st.session_state.get("rep_html"):
+        data_r = st.session_state["rep_html"]
+        st.download_button(f"⬇️ Scarica report ({len(data_r) / 1e6:.1f} MB)", data_r,
+                           file_name=f"report_{A}_vs_{B}.html", mime="text/html", key="rep_dl")
