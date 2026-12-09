@@ -282,20 +282,11 @@ with st.sidebar:
         missing = [k for k in wanted if k not in set(all_codes)]
         st.session_state["kpi_sel"] = codes or st.session_state["kpi_sel"]
         if values.get("ordine"):
-            st.session_state["kpi_ord_base"] = values["ordine"].get("base", "file")
+            base = values["ordine"].get("base", "file")
+            st.session_state["kpi_ord_base"] = base if base in ORDER_BASES else "file"
             st.session_state["kpi_ord_top"] = [k for k in values["ordine"].get("top", []) if k in set(all_codes)]
         return (f"KPI non presenti in questi file: {', '.join(missing)}." if missing else "") + \
             ("" if codes else " Nessun KPI del preset è presente: filtro invariato.")
-
-    def _kpi_describe(v):
-        names = v.get("nomi") or v.get("kpis", [])
-        return f"{len(v.get('kpis', []))} KPI: " + ", ".join(names[:12]) + (" …" if len(names) > 12 else "")
-
-    preset_ui("kpi_filter", "filtro KPI", describe=_kpi_describe,
-              collect=lambda: {"kpis": list(st.session_state["kpi_sel"]),
-                               "nomi": [cmp_full.kpis[k].label for k in st.session_state["kpi_sel"]],
-                               "ordine": _order_state()},
-              apply=_apply_kpi_preset)
 
     st.header("5 · Ordine dei KPI")
     st.caption("Vale per matrici, tabelle, box plot del report ed Excel.")
@@ -305,6 +296,25 @@ with st.sidebar:
                    help="I KPI scelti vanno per primi, nell'ordine in cui li selezioni; gli altri seguono "
                         "l'ordine di base. Per un ordine completo selezionali tutti.")
     store.set_last("kpi_order", _order_state())
+
+    def _order_text(o):
+        top = [cmp_full.kpis[k].label if k in cmp_full.kpis else k for k in o.get("top", [])]
+        return ORDER_BASES.get(o.get("base", "file"), "?") + (" con in cima: " + ", ".join(top[:8])
+                                                              + (" …" if len(top) > 8 else "") if top else "")
+
+    def _kpi_describe(v):
+        names = v.get("nomi") or v.get("kpis", [])
+        txt = f"{len(v.get('kpis', []))} KPI: " + ", ".join(names[:12]) + (" …" if len(names) > 12 else "")
+        return txt + (f" · Ordine: {_order_text(v['ordine'])}" if v.get("ordine") else " · Ordine non salvato")
+
+    st.checkbox("Salva anche l'ordine dei KPI nel preset", value=True, key="kpi_save_order",
+                help="Caricando il preset tornano sia i KPI inclusi sia il loro ordine")
+    preset_ui("kpi_filter", "set di KPI e ordine", describe=_kpi_describe,
+              collect=lambda: {"kpis": list(st.session_state["kpi_sel"]),
+                               "nomi": [cmp_full.kpis[k].label for k in st.session_state["kpi_sel"]],
+                               **({"ordine": _order_state()} if st.session_state.get("kpi_save_order", True)
+                                  else {})},
+              apply=_apply_kpi_preset)
 
 if not st.session_state["kpi_sel"]:
     st.warning("Nessun KPI selezionato: scegline almeno uno nel filtro della barra laterale.")

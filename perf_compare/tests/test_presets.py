@@ -50,6 +50,29 @@ def test_kpi_filter_preset_survives_restart(env):
     assert at2.multiselect(key="kpi_sel").value == ["D", "I", "O"]
 
 
+def test_kpi_preset_saves_order(env):
+    settings, _ = env
+    at = _start()
+    at.multiselect(key="kpi_sel").set_value(["D", "I", "O", "M"]).run()
+    at.radio(key="kpi_ord_base").set_value("nome").run()
+    at.multiselect(key="kpi_ord_top").set_value(["O", "D"]).run()
+    at.text_input(key="pname_kpi_filter").set_value("Ordinati").run()
+    _button(at, "psave_kpi_filter").click().run()
+    saved = json.loads(settings.read_text())["kpi_filter"]["presets"]["Ordinati"]
+    assert saved["ordine"] == {"base": "nome", "top": ["O", "D"]}
+    at.radio(key="kpi_ord_base").set_value("file").run()               # cambio l'ordine…
+    at.multiselect(key="kpi_ord_top").set_value([]).run()
+    _button(at, "pload_kpi_filter").click().run()                      # …e il preset lo ripristina
+    assert at.radio(key="kpi_ord_base").value == "nome"
+    assert at.multiselect(key="kpi_ord_top").value == ["O", "D"]
+    at2 = _start()                                                     # anche al riavvio
+    assert at2.multiselect(key="kpi_ord_top").value == ["O", "D"]
+    at2.checkbox(key="kpi_save_order").uncheck().run()                 # preset senza ordine
+    at2.text_input(key="pname_kpi_filter").set_value("Senza ordine").run()
+    _button(at2, "psave_kpi_filter").click().run()
+    assert "ordine" not in json.loads(settings.read_text())["kpi_filter"]["presets"]["Senza ordine"]
+
+
 def test_time_series_preset_survives_restart(env):
     settings, mats = env
     at = _start(mats)
